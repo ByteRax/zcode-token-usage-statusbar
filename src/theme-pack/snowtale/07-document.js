@@ -71,7 +71,13 @@ function zuThemeConnectDocument(opts) {
     }
     return observation;
   }
-  var reader = zuThemeCreateHostReader({ document: doc, window: win, readGate: readGate });
+  var reader = (function () {
+    var raw = zuThemeCreateHostReader({ document: doc, window: win, readGate: readGate });
+    var wakes = opts.wakes || null;   /* IF-R2.0 §4a：一次全量宿主重读＝一次强制布局读写（getComputedStyle 批） */
+    return { read: function () { if (wakes) wakes.layout++; return raw.read(); },
+      isCurrent: function (snapshot, value) { return raw.isCurrent(snapshot, value); },
+      invalidate: function () { return raw.invalidate(); } };
+  })();
   var recovery = zuThemeRecovery(win, function () {
     return current(generation) && !!activeWatch && !!verifiedHost &&
       doc.visibilityState === "visible" && reader.isCurrent(verifiedHost);
@@ -87,7 +93,7 @@ function zuThemeConnectDocument(opts) {
     flush: function () { }
   };
   var snow = zuThemeSnowProvider({ document: doc, window: win, rng: Math.random,
-    statistics: statistics, res: opts.res || null,
+    statistics: statistics, res: opts.res || null, wakes: opts.wakes || null, wakesBackends: opts.wakesBackends || null,
     onBudget: function (budget) { if (budget.frames > 0) lastBudget = budget; },
     onFault: function (reason) { if (reason === "budget_long_frame") recovery.degrade(); },
     get root() { return layer; }, now: function () { return win.performance.now(); }, isCurrent: current,
@@ -125,6 +131,7 @@ function zuThemeConnectDocument(opts) {
     owned.setAttribute("data-zu-theme-layer", String(generation));
     var watch = zuThemeCreateHostWatch({ document: doc, window: win, reader: reader, roots: [root],
       MutationObserver: win.MutationObserver, ResizeObserver: win.ResizeObserver, res: opts.res || null,
+      wakes: opts.wakes || null,
       onUnsafe: function (reason) {
         verifiedHost = null; recovery.park();
         /* 交互手柄只在宿主根失联时收回。滚动／缩放／结构变更／外部主题变化只是几何过期：场景照常，

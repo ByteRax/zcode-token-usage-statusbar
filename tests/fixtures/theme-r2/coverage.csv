@@ -1,0 +1,117 @@
+ID,owner,required,group
+M01,A05,integration unit mac win,组合
+M02,A05,integration unit mac win,顺序
+M03,A05,integration unit mac win,切换
+M04,A09,integration unit mac win,版本
+M05,A05,integration unit,协议
+M06,A05,integration unit mac win,试用
+M07,A05,integration unit mac win,诊断
+M08,A05,integration unit mac win,诊断
+M09,A02,integration unit mac win,输入
+M10,A04,integration unit mac win,输入
+M11,A07,integration unit mac win,输入
+M12,A02,integration unit mac win,焦点
+M13,A07,integration unit mac win,遮挡
+M14,A07,integration unit mac win,布局
+M15,A03,integration unit mac win,布局
+M16,A07,integration unit mac win,布局
+M17,A02,integration unit mac win,动画
+M18,A02,integration unit mac win,动画
+M19,A05,integration unit mac win,联动
+M20,A04,integration unit mac win,联动
+M21,A04,integration unit mac win,联动
+M22,A01,integration unit mac win,资源
+M23,A07,integration unit mac win,后端
+M24,A07,integration unit mac win,后端
+M25,A05,integration unit mac win,容错
+M26,A05,integration unit mac win,槽位
+M27,A06,integration unit mac win,性能
+M28,A01,integration unit mac win,性能
+M29,A09,integration unit mac win,更新
+M30,A09,integration unit mac win,更新
+M31,A09,integration unit mac win,并发
+M32,A10,integration,工作树
+M33,A07,integration unit mac win,设置
+M34,A08,integration unit mac win,预设
+M35,A05,integration unit mac win,设置
+M36,A09,integration mac win,交付
+weather-first,A03,integration unit mac win,初雪
+weather-light,A03,integration unit mac win,小雪
+weather-heavy,A03,integration unit mac win,大雪
+weather-storm,A03,integration unit mac win,暴风雪
+weather-clear,A03,integration unit mac win,雪后初晴
+weather-aurora,A03,integration unit mac win,极光之夜
+weather-holiday,A03,integration unit mac win,圣诞夜
+weather-natural,A03,integration unit mac win,自然天气
+buddies-penguin,A03,integration unit mac win,企鹅
+buddies-puppy,A03,integration unit mac win,小狗
+buddies-reindeer,A03,integration unit mac win,麋鹿
+buddies-gingerbread,A03,integration unit mac win,姜饼人
+buddies-polarBear,A03,integration unit mac win,北极熊
+buddies-elf,A03,integration unit mac win,小精灵
+scenes-hockey,A02,integration unit mac win,冰球
+scenes-fishing,A02,integration unit mac win,冰钓
+scenes-kite,A02,integration unit mac win,放风筝
+scenes-skating,A02,integration unit mac win,花样滑冰
+scenes-curling,A02,integration unit mac win,冰壶
+scenes-penguins,A02,integration unit mac win,企鹅
+scenes-delivery,A02,integration unit mac win,企鹅快递
+scenes-racing,A02,integration unit mac win,冰上赛车
+scenes-snowfight,A02,integration unit mac win,雪人大战
+scenes-train,A02,integration unit mac win,极地列车
+scenes-repair,A02,integration unit mac win,冰面施工
+scenes-camp,A02,integration unit mac win,极光露营
+scenes-bearfish,A02,integration unit mac win,北极熊捕鱼
+scenes-blocks,A02,integration unit mac win,程序员搬砖
+palettes-obsidian21,A04,integration unit mac win,深邃黑紫
+palettes-arctic,A04,integration unit mac win,极地冰蓝
+palettes-aurora,A04,integration unit mac win,极光青绿
+palettes-sakura,A04,integration unit mac win,樱花浅粉
+palettes-sunset,A04,integration unit mac win,落日暖橙
+palettes-graphite,A04,integration unit mac win,石墨灰
+palettes-cyberpunk,A04,integration unit mac win,霓虹赛博
+palettes-paper,A04,integration unit mac win,暖白纸张
+palettes-forest,A04,integration unit mac win,森林深绿
+palettes-midnight,A04,integration unit mac win,午夜深蓝
+lights-rainbow,A04,integration unit mac win,彩虹流光
+lights-aurora,A04,integration unit mac win,极光渐变
+lights-breath,A04,integration unit mac win,单色呼吸
+lights-duet,A04,integration unit mac win,双向追光
+lights-pointer,A04,integration unit mac win,鼠标跟随
+lights-spark,A04,integration unit mac win,边缘粒子
+lights-glass,A04,integration unit mac win,液态玻璃折射
+lights-progress,A04,integration unit mac win,能量进度环
+lights-halo,A04,integration unit mac win,柔和静态光晕
+lights-solid,A04,integration unit mac win,静态纯色边框
+X01,A03,integration unit,天气
+X02,A03,integration unit,雪量
+X03,A03,integration unit mac win,雪面
+X04,A03,integration unit mac win,互动
+X05,A03,integration unit mac win,伙伴
+X06,A03,integration unit mac win,伙伴
+X07,A02,integration unit mac win,冰场
+X08,A02,integration unit mac win,冰场
+X09,A02,integration unit mac win,冰场
+X10,A02,integration unit mac win,冰场
+X11,A05,integration unit mac win,交接
+X12,A05,integration unit mac win,联动
+X13,A09,integration unit mac win,配置
+X14,A08,integration unit mac win,组合
+X15,A04,integration unit mac win,光效
+X16,A06,integration unit mac win,压力
+X17,A04,integration unit mac win,视觉
+X18,A06,integration unit mac win,节流
+X19,A09,integration unit mac win,构建
+X20,A07,integration unit mac win,降级
+J01,A08,integration,基础交付
+J02,A09,integration unit,合同
+J03,A09,integration unit,合同
+J04,A09,integration unit,合同
+J05,A09,integration unit mac win,混装
+J06,A10,integration,代理
+J07,A10,integration,代理
+J08,A05,integration unit mac win,基础与扩展
+J09,A08,integration unit mac win,组合
+J10,A05,integration unit mac win,热更
+J11,A06,integration unit mac win,预算
+J12,A01,integration,交付

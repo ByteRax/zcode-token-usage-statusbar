@@ -15,6 +15,9 @@ function zuThemeCreatePixiRenderer(opts) {
   /* SnowFX v2（I03 减少动态效果）：冻结＝画一帧、停住时钟、画布保持可见——画面是同一套 GLSL 雪面与
    * 接触阴影的那一帧，只是不再动。宿主几何／外观变化、恢复、上下文恢复、隐藏再显示时只重绘一帧。 */
   var frozen = false, resizeTimer = null, covered = false;   /* covered＝被设置面板等盖住（画布隐藏）：冻结态这时不补帧，揭开时再补 */
+  /* R2 零自唤醒（IF-R2.0 §5）：hidden 处理函数第一句原子换代——在途延迟任务（80ms resize 重绘票据）
+   * 按旧票作废。票据单调，转 visible 不复位（旧票永远失配）。 */
+  var hiddenEpoch = 0;
   /* 失焦降频（可见但窗口不在前台）：暂停 fx 60fps 时钟，改用本桥 30fps rAF 门控（物理 dt 照实推进，渲染与 GPU 减半）。 */
   var BLUR_FRAME_INTERVAL_MS = 1000 / 30 - 2;   /* 留 2ms 容差，防 60Hz vsync 抖动跌到 20fps */
   var blurred = false, throttling = false, throttleRaf = null, throttleLastAt = null, contextLostPaused = false;
@@ -40,9 +43,15 @@ function zuThemeCreatePixiRenderer(opts) {
     staticResizeBound = true;
     var onFrozenResize = function () {
       if (disposed || (!frozen && !policyStatic)) return;
+      if (doc && doc.visibilityState !== "visible") return;   /* R2：隐藏期不排延迟重绘 */
       if (typeof opts.window.setTimeout !== "function") { api.renderOnce(); return; }
+      var epochAtArm = hiddenEpoch;   /* R2：arm 时记代——转 hidden 换代后旧票据作废 */
       if (resizeTimer !== null) { try { opts.window.clearTimeout(resizeTimer); } catch (e) { } }
-      resizeTimer = opts.window.setTimeout(function () { resizeTimer = null; if (!disposed && (frozen || policyStatic)) api.renderOnce(); }, 80);
+      resizeTimer = opts.window.setTimeout(function () {
+        resizeTimer = null;
+        if (epochAtArm !== hiddenEpoch || disposed || (frozen !== true && policyStatic !== true)) return;
+        api.renderOnce();
+      }, 80);
     };
     win.addEventListener("resize", onFrozenResize); bindings.push([win, "resize", onFrozenResize]);
     if (res) res.add("listeners", 1);
@@ -168,6 +177,7 @@ function zuThemeCreatePixiRenderer(opts) {
         });
         scene = raxCreateSnowTaleScene({ Pixi: pixi, document: doc, simulation: opts.simulation, host: host,
           onFirstFrame: onFirstFrameOnce, res: res, quality: opts.quality, snowDetail: opts.snowDetail,
+          wakes: opts.wakes || null, wakesBackends: opts.wakesBackends || null,   /* IF-R2.0 §4a：GPU 后端真实绘制计数出口（42-scene render 记 draw/webgl） */
           /* SnowFX 4.1 · F6：阶梯预算显式＝目标刷新周期 60Hz（不学观测帧间隔）；F14：每帧把风强回给 provider 驱动风声。 */
           budgetMs: RAX_SNOW_TARGET_BUDGET_MS, onWind: typeof opts.onWind === "function" ? opts.onWind : null,
           /* 阶梯计时用的单调毫秒：测试可注入，真实宿主取 performance.now。 */
@@ -200,7 +210,14 @@ function zuThemeCreatePixiRenderer(opts) {
             if (covered) return;   /* 正被面板盖住：保持暂停，揭开时 resume 再启动 */
             if (frozen) { api.renderOnce(); return; }   /* 冻结态：隐藏再显示也不重启时钟，只补一帧（与 contextrestored／resume 同一守卫） */
             resumeActiveClock("visible");
-          } else { stopThrottleLoop(); try { runtime.pause("hidden"); } catch (e) { } }
+          } else {
+            /* R2 零自唤醒（IF-R2.0 §5）：第一句原子换代，先于任何几何读取与异步初始化；随后撤销
+             * 在途延迟重绘票据并停掉降频循环。runtime.pause 保状态（复审查 C3：hidden 是暂停不是销毁）。 */
+            hiddenEpoch++;
+            if (resizeTimer !== null) { try { opts.window.clearTimeout(resizeTimer); } catch (e) { } resizeTimer = null; }
+            stopThrottleLoop();
+            try { runtime.pause("hidden"); } catch (e) { }
+          }
         };
         doc.addEventListener("visibilitychange", onVis); bindings.push([doc, "visibilitychange", onVis]);
         if (res) res.add("listeners", 1);
@@ -341,9 +358,15 @@ function zuThemeCreatePixiRenderer(opts) {
        * 窗口 resize 后补画一帧。宿主重读后的 updateHost 还会再画一帧，带最新几何。 */
       var onFrozenResize = function () {
         if (!frozen || disposed) return;
+        if (doc && doc.visibilityState !== "visible") return;   /* R2：隐藏期不排延迟重绘 */
         if (typeof opts.window.setTimeout !== "function") { api.renderOnce(); return; }
+        var epochAtArm = hiddenEpoch;   /* R2：arm 时记代——转 hidden 换代后旧票据作废 */
         if (resizeTimer !== null) { try { opts.window.clearTimeout(resizeTimer); } catch (e) { } }
-        resizeTimer = opts.window.setTimeout(function () { resizeTimer = null; if (!disposed && frozen) api.renderOnce(); }, 80);
+        resizeTimer = opts.window.setTimeout(function () {
+          resizeTimer = null;
+          if (epochAtArm !== hiddenEpoch || disposed || frozen !== true) return;
+          api.renderOnce();
+        }, 80);
       };
       if (typeof win.addEventListener === "function") {
         win.addEventListener("resize", onFrozenResize); bindings.push([win, "resize", onFrozenResize]);
@@ -355,9 +378,13 @@ function zuThemeCreatePixiRenderer(opts) {
       if (!covered) api.renderOnce();
       return true;
     },
-    /* 只画一帧（模拟不推进）：场景按当前宿主几何重排后提交一次。 */
+    /* 只画一帧（模拟不推进）：场景按当前宿主几何重排后提交一次。
+     * R2 零自唤醒（03-ZERO-WAKE §4）：重绘受 hidden／covered／contextLost／代际约束——隐藏窗口、
+     * 盖板底下、上下文丢失暂停期与已失效代际一律不画（失效重绘等恢复可见的那一拍补）。 */
     renderOnce: function () {
-      if (!runtime || !scene || disposed) return false;
+      if (!runtime || !scene || disposed || covered || contextLostPaused) return false;
+      if (doc && doc.visibilityState !== "visible") return false;
+      if (typeof opts.isCurrent === "function" && opts.isCurrent() !== true) return false;
       try { scene.render(); if (runtime.renderer) runtime.renderer.render(); } catch (e) { return false; }
       return true;
     },
@@ -382,7 +409,11 @@ function zuThemeCreatePixiRenderer(opts) {
       resumeActiveClock("covered_cleared");
       return true;
     },
-    redraw: function () { if (runtime && runtime.renderer) runtime.renderer.render(); return true; },
+    redraw: function () {
+      if (!runtime || !runtime.renderer || disposed || covered || contextLostPaused) return false;
+      if (doc && doc.visibilityState !== "visible") return false;   /* R2：强制绘制路径同受隐藏门约束 */
+      runtime.renderer.render(); return true;
+    },
     diagnostics: function () {
       var st = runtime ? runtime.getStatus() : { frames: 0 };
       var snap = opts.simulation && opts.simulation.snapshot ? opts.simulation.snapshot() : { flakes: [], balls: [], snowmen: [] };

@@ -390,3 +390,57 @@ test('文档隐藏时经 API 进页签也不发首拍（规则 21）：可见后
   h.beat(400);
   assert.equal(h.sent.length, 1, '切回可见：首拍立即发（隐藏期的拍不留节拍痕迹，不被节拍门再顺延一秒）');
 });
+
+/* ===== R2 W1-A05：隐藏硬停自持性（IF-R2.0 §5）——05-resmon-theme 不依赖兄弟分片的 zuRcTipDocHidden
+ * 也必须读「本窗口文档」自门（多窗口语义：每个隐藏窗口各自停，恢复各自续采）。 ===== */
+
+/* 自持夹具：不注入 zuRcTipDocHidden（兄弟分片缺席／旧代同窗），document 带 hidden／visibilityState；
+ * setHidden 只翻文档状态（事件驱动的在途作废已由上方用例钉住，此处钉状态门本身）。 */
+function loadStandalone({ hidden = false } = {}) {
+  const h = load();
+  const docListeners = new Map();
+  h.ctx.document = {
+    visibilityState: hidden ? 'hidden' : 'visible',
+    hidden: hidden === true,
+    addEventListener: (type, fn) => docListeners.set(type, fn),
+    removeEventListener: (type, fn) => { if (docListeners.get(type) === fn) docListeners.delete(type); },
+    emit: (type) => { const fn = docListeners.get(type); if (fn) fn({ type }); return !!fn; },
+  };
+  h.setHidden = (v) => { h.ctx.document.hidden = v === true; h.ctx.document.visibilityState = v ? 'hidden' : 'visible'; return h.ctx.document.emit('visibilitychange'); };
+  return h;
+}
+
+test('自持隐藏门：兄弟分片助手缺席时 tick 读自身文档——隐藏零请求零看门狗；可见后下一拍续采', () => {
+  const h = loadStandalone({ hidden: true });
+  h.ctx.zuRcThemeEnter();
+  assert.equal(h.sent.length, 0, '隐藏期进页签零请求（自持门，不依赖 zuRcTipDocHidden）');
+  h.beat(5000);
+  assert.equal(h.sent.length, 0, '隐藏期心跳拍零请求');
+  assert.equal(h.timers.size, 0, '零在途即零看门狗');
+  h.setHidden(false);
+  h.beat(400);
+  assert.equal(h.sent.length, 1, '恢复可见：下一拍立即续采');
+  h.last().done(ok(sample()));
+  assert.equal(h.ctx.zuRcThemeView().kind, 'ok');
+  h.ctx.zuRcThemeLeave();
+});
+
+test('多窗口各自停：窗口 A 隐藏停采不影响窗口 B 可见采样（各读各的文档，恢复各自续采）', () => {
+  const a = loadStandalone();
+  const b = loadStandalone();
+  a.ctx.zuRcThemeEnter(); b.ctx.zuRcThemeEnter();
+  assert.equal(a.sent.length, 1, 'A 可见首拍照发');
+  assert.equal(b.sent.length, 1, 'B 可见首拍照发');
+  a.last().done(ok(sample()));   /* A 空闲（不在途），隐藏断言才有意义 */
+  b.last().done(ok(sample()));
+  a.setHidden(true);
+  a.beat(5000);
+  assert.equal(a.sent.length, 1, 'A 隐藏：停采');
+  b.beat(2000);
+  assert.equal(b.sent.length, 2, 'B 仍可见：照常采样（最后一个后台实例不承担他窗的周期同步）');
+  b.last().done(ok(sample()));
+  a.setHidden(false);
+  a.beat(400);
+  assert.equal(a.sent.length, 2, 'A 恢复：续采');
+  a.ctx.zuRcThemeLeave(); b.ctx.zuRcThemeLeave();
+});

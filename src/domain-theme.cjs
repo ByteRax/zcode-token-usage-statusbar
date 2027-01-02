@@ -55,16 +55,39 @@
  if (!plain(doc) || doc.v !== 1 || doc.themeId !== tid || !str(doc.lockDigest) || !HEX.test(doc.lockDigest) || doc.lockDigest + ".json" !== name || !plain(doc.settings) || !plain(doc.projected)) return { bad: true };
  return { snap: doc };
  }
+ /* 快照落盘＝「写临时→fsync→回读校验→原子替换」（01-REVIEW「P1 发布」：基线 wAtom 无 fsync 与回读校验，
+  * 写坏/SIGKILL 中途的文件只有被读回时才暴露）。fsync 走真实 fd；夹具 fs 无 fd 接口时自动跳过
+  * （写失败注入面在 writeFileSync 上），EINVAL（个别文件系统不支持）不阻断——数据已在盘，回读校验随后把关。 */
+ function durableSync(p) {
+ try {
+ if (typeof fs.openSync !== "function" || typeof fs.fsyncSync !== "function") return;
+ const fd = fs.openSync(p, "r+");
+ try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+ } catch (e) { if (e && e.code === "EINVAL") return; throw e; }
+ }
  function writeSnapshot(tid, digest, settings, projected) {
  const body = JSON.stringify({ v: 1, themeId: tid, lockDigest: digest, at: now(), settings, projected });
- if (body.length > SNAP_BYTES) throw err("invalid_config", "settings snapshot too large");
+ /* 尺寸判定与 readSnapshot 同一口径（UTF-8 字节）：基线用 body.length（UTF-16 码元），多字节配置写得出
+  * 却注定读不回（raw.length > SNAP_BYTES 被当坏文件清掉）——降级备份静默丢失 */
+ if (Buffer.byteLength(body, "utf8") > SNAP_BYTES) throw err("invalid_config", "settings snapshot too large");
  const dir = snapDir(tid), olds = [];
  let names = [];
  try { names = fs.readdirSync(dir); } catch (e) {}
  for (const n of names) if (/^[0-9a-f]{64}\.json$/.test(n) && n !== digest + ".json") { try { olds.push({ n, at: fs.statSync(path.join(dir, n)).mtimeMs }); } catch (e2) {} }
  olds.sort((a, b) => a.at - b.at);   // mtime 在未来（时钟回拨）的排最后淘汰；读不到 mtime 的不参与淘汰（下一拍再说）
- while (olds.length >= SNAP_MAX) { try { fs.unlinkSync(path.join(dir, olds.shift().n)); } catch (e3) {} }
- wAtom(snapFile(tid, digest), body);
+ /* 先让新文件安全在盘且可回读，再淘汰超限旧记录（基线先淘汰后写入：写临时失败／替换失败／ENOSPC 时
+  * 最旧快照已被删——先丢备份再失败）。淘汰失败＝本轮超限暂留，下一次写入收敛（excess 按含新文件计数）。 */
+ const abs = snapFile(tid, digest), t = abs + ".tmp-" + rid(6);
+ try {
+ fs.mkdirSync(path.dirname(abs), { recursive: true, mode: 448 });
+ fs.writeFileSync(t, body, { mode: 384 });
+ durableSync(t);
+ const back = fs.readFileSync(t);
+ if (back.length !== Buffer.byteLength(body, "utf8") || back.toString("utf8") !== body) throw err("io_error", "settings snapshot readback mismatch");
+ fs.renameSync(t, abs);
+ } catch (e) { try { fs.unlinkSync(t); } catch (e2) {} throw e; }
+ const excess = olds.length + 1 - SNAP_MAX;
+ for (let i = 0; i < excess; i++) { try { fs.unlinkSync(path.join(dir, olds[i].n)); } catch (e3) {} }
  }
  function touchSnapshots(tid, cur) {
  let names;
@@ -1997,6 +2020,16 @@
  const cutoff = now() - STAGE_AGE;
  for (const sub of ["locks", "catalog", "objects", "."]) {   // 原子写被 SIGKILL 打断留下的 .tmp-*（wAtom 的异常分支来不及删），此前无人回收；assets 根下的（health.json.tmp-*）也在内
  for (const name of ls(sub)) if (/\.tmp-[0-9a-f]{12}$/.test(name)) { const abs = path.join(assetsRoot, sub, name); try { if (fs.statSync(abs).mtimeMs < cutoff) fs.unlinkSync(abs); } catch (e) {} }
+ }
+ /* 快照目录的 .tmp-*（写快照被 SIGKILL 打断的残留）在主题子目录下，单独扫一层：读路径与自愈都不把它当快照，
+  * 但基线无人回收（每份残留至多 32KiB 永久占盘） */
+ for (const tid of ls("settings-snapshots")) {
+ if (!tidOk(tid)) continue;
+ for (const name of ls(path.join("settings-snapshots", tid))) {
+ if (!/\.tmp-[0-9a-f]{12}$/.test(name)) continue;
+ const abs = path.join(assetsRoot, "settings-snapshots", tid, name);
+ try { if (fs.statSync(abs).mtimeMs < cutoff) fs.unlinkSync(abs); } catch (e) {}
+ }
  }
  if (!fs.existsSync(stg()) || flights.size) return;
  for (const name of fs.readdirSync(stg())) {

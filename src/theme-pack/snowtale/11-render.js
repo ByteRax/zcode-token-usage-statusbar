@@ -647,6 +647,7 @@ function zuThemeCreateRenderer(opts) {
   var plowFace = { dir: NaN, region: -1 };   /* SnowFX 5.0：铲车视觉朝向的跨帧平滑（GPU 同款） */
   var mpmFreshClock = -1e9;   /* SnowFX 5.2：最近一次把 MPM 连续雪浪画上画面的模拟钟（drawPlow 据此收起程序化楔形） */
   var drawnFrames = 0, particles = 0, objects = 0, backingPixels = 0, regions = 0;
+  var wakes = opts.wakes || null, wakesBackends = opts.wakesBackends || null;   /* IF-R2.0 §4a：实计出口 */
   /* W5-A04 真机回修：static 档（policy mode=static）的 Canvas2D 同款 wants-frames 门——零自主动画帧。
    * 复用「不活动＝只在失效时 draw() 一帧」的既有形态（reduceMotion/eco 同路径）：进入 static 停排循环
    * （画面保持最后一帧），恢复时重置时间基线再排（不追帧）；失效重绘（updateHost／redraw／
@@ -726,6 +727,8 @@ function zuThemeCreateRenderer(opts) {
     canvas = null; ctx = null; host = null;
   }
   function draw() {
+    if (wakes) wakes.draw++;   /* 实计：这次调用就是一次真实绘制（Canvas2D 后端分账） */
+    if (wakesBackends) wakesBackends.canvas++;
     var snapshot = opts.simulation.drawSnapshot ? opts.simulation.drawSnapshot() : opts.simulation.snapshot(), light = host.appearance === "light";
     var w = host.viewport.width, h = host.viewport.height;
     var pureWhite = zuThemeBrighten(ZU_TOKENS.scene["env-snow-crystal"], 0.92);
@@ -1815,12 +1818,14 @@ function zuThemeCreateRenderer(opts) {
   }
   function schedule(ticket) {
     try {
+      if (wakes) wakes.scheduled++;
       frame = opts.window.requestAnimationFrame(function (time) { tick(ticket, time); });
       if (res) res.add("tickers", 1);
     }
     catch (e) { fault("frame_unavailable"); }
   }
   function tick(ticket, time) {
+    if (wakes) wakes.fired++;   /* 实计：回调被宿主真实执行（过期票的自弃也发生了唤醒，照记） */
     if (disposed || !active || ticket !== epoch) {
       if (frame !== null) { frame = null; if (res) res.add("tickers", -1); }
       return;

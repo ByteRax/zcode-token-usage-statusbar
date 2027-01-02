@@ -1,33 +1,68 @@
 #!/usr/bin/env node
-/* resmon_live_probe.cjs —— 资源中心 A/B 被动性能探针（QA 用，非分发清单成员）。
+/* resmon_live_probe.cjs —— 资源中心 A/B 被动性能探针（QA 用，非分发清单成员；04「修正测量」修订版）。
  *
- * 经真实 ZCode Electron 的 CDP 端口（默认 127.0.0.1:9229）在宿主页面里做**只读**测量：
+ * 经真实 ZCode Electron 的 CDP 端口在宿主页面里做**只读、前台**测量：
  * rAF 帧间隔（真实时间窗）、PerformanceObserver longtask / long-animation-frame、DOM 规模、
  * JS Heap（CDP Performance.getMetrics）、可见性与焦点。不注入输入、不改配置、不改窗口尺寸。
  *
- * 用法：
- *   node scripts/resmon_live_probe.cjs [--port 9229] [--window 30000] [--runs 3] [--gap 3000] [--label A] [--out results.jsonl]
+ * 目标纪律（04「修正测量」）：--port 必须显式给出（探针不得自带可默认连上用户真机窗口的端口）；
+ * 目标必须唯一且匹配 app.asar renderer 特征——0 匹配或多匹配一律非零退出，禁止回退 pages[0]
+ * （历史缺陷：错窗采样）。只测前台：采样前 document.visibilityState !== 'visible' 即拒绝并说明。
+ * 隐藏期禁用本探针（隐藏窗 rAF 停发，数据无意义且违反隐藏期纪律）。
  *
- * 输出：每次一行 JSON（stdout），并可选追加到 --out。口径（原设计实施包 plans/05，已移除）
- * 「真实性能 A/B 协议」：隐藏窗数据单列（visibility !== "visible" 的运行在输出里标 hidden:true，不计入前台收益）。
- * 帧统计在页面内用真实 performance.now 计算——fake performance.now 不可用于耗时验收。 */
+ * 用法：
+ *   node scripts/resmon_live_probe.cjs --port <N> [--window 30000] [--runs 3] [--gap 3000] [--label A] [--out results.jsonl]
+ *
+ * 输出：每次一行 JSON（stdout），并可选追加到 --out。帧统计在页面内用真实 performance.now 计算——
+ * fake performance.now 不可用于耗时验收。 */
 "use strict";
 const http = require("http");
 
-function arg(name, dflt) {
-  const i = process.argv.indexOf("--" + name);
-  return i >= 0 && process.argv[i + 1] !== undefined ? process.argv[i + 1] : dflt;
+function parseArgs(argv) {
+  const arg = (name) => {
+    const i = argv.indexOf("--" + name);
+    return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : undefined;
+  };
+  const numOr = (name, dflt) => {
+    const raw = arg(name);
+    if (raw === undefined) return dflt;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : dflt;
+  };
+  const rawPort = arg("port");
+  const portNum = rawPort === undefined ? NaN : Number(rawPort);
+  return {
+    port: Number.isFinite(portNum) && portNum > 0 ? portNum : null,   /* 必须显式给出；缺省为空 → main 非零退出 */
+    windowMs: numOr("window", 30000),
+    runs: numOr("runs", 3),
+    gapMs: numOr("gap", 3000),
+    label: arg("label") !== undefined ? String(arg("label")) : "A",
+    out: arg("out") !== undefined ? String(arg("out")) : "",
+  };
 }
-const PORT = Number(arg("port", "9229"));
-const WINDOW_MS = Number(arg("window", "30000"));
-const RUNS = Number(arg("runs", "3"));
-const GAP_MS = Number(arg("gap", "3000"));
-const LABEL = arg("label", "A");
-const OUT = arg("out", "");
 
-function listPages() {
+const RENDERER_URL_PATTERN = /app\.asar\/out\/renderer\/index\.html/;
+
+/* 独占目标选择：必须唯一且匹配 app.asar renderer 特征；0/多匹配抛错，禁止回退 pages[0]。 */
+function selectPage(pages) {
+  const matches = (pages || []).filter((p) => p && RENDERER_URL_PATTERN.test(p.url || ""));
+  if (matches.length === 1) return matches[0];
+  if (matches.length === 0) {
+    throw new Error("NO_RENDERER_TARGET: 0 个匹配 app.asar renderer 特征的页面目标（目标必须唯一；禁止回退 pages[0]）");
+  }
+  const urls = matches.map((p) => String(p.url || "").slice(0, 80)).join(" | ");
+  throw new Error("AMBIGUOUS_TARGET: 匹配到 " + matches.length + " 个 app.asar renderer 页面目标（要求唯一，无法证明独占）：" + urls);
+}
+
+/* 只测前台：非 visible 一律拒绝，拒绝原因必须说明前台专用语义。 */
+function visibilityRefusal(visibilityState) {
+  if (visibilityState === "visible") return null;
+  return "HIDDEN_WINDOW: visibilityState=" + visibilityState + "（本探针只测前台；隐藏窗 rAF 停发、数据不可用作前台收益口径）";
+}
+
+function listPages(port) {
   return new Promise((resolve, reject) => {
-    http.get("http://127.0.0.1:" + PORT + "/json/list", (res) => {
+    http.get("http://127.0.0.1:" + port + "/json/list", (res) => {
       let buf = "";
       res.on("data", (c) => { buf += c; });
       res.on("end", () => {
@@ -46,7 +81,7 @@ class Cdp {
     this.pending = new Map();
     this.ready = new Promise((resolve, reject) => {
       this.ws.addEventListener("open", () => resolve());
-      this.ws.addEventListener("error", (e) => reject(new Error("WS_ERROR")));
+      this.ws.addEventListener("error", () => reject(new Error("WS_ERROR")));
     });
     this.ws.addEventListener("message", (ev) => {
       const d = JSON.parse(ev.data);
@@ -102,7 +137,7 @@ const PAGE_PROBE = "(" + function (windowMs) {
       else finish();
     }
     t0 = performance.now();
-    // 隐藏窗口 rAF 停发：用定时器兜底结算，避免永不返回
+    // 隐藏窗口 rAF 停发：用定时器兜底结算，避免永不返回（正常使用前置检查已拒绝隐藏窗）
     var guard = setTimeout(finish, windowMs + 5000);
     function finish() {
       if (stopped) return;
@@ -128,31 +163,51 @@ const PAGE_PROBE = "(" + function (windowMs) {
   });
 }.toString() + ")";
 
-(async () => {
-  const pages = await listPages();
-  const page = pages.find((p) => /app\.asar\/out\/renderer\/index\.html/.test(p.url || "")) || pages[0];
-  if (!page) { console.error("NO_PAGE"); process.exit(1); }
+async function runSession(opts) {
+  if (!opts.port) throw new Error("USAGE: --port 必须显式给出（探针不得默认连上 9229 等真机端口）");
+  const pages = await listPages(opts.port);
+  const page = selectPage(pages);   /* 0/多匹配在此抛错，绝不回退 pages[0] */
   const cdp = new Cdp(page.webSocketDebuggerUrl);
   await cdp.ready;
+  /* 前台门：采样前拒绝隐藏窗（只测前台） */
+  const vis = await cdp.send("Runtime.evaluate", { expression: "document.visibilityState", returnByValue: true });
+  const refusal = visibilityRefusal(vis && vis.result ? vis.result.value : null);
+  if (refusal) { cdp.close(); throw new Error(refusal); }
   const out = [];
-  for (let r = 1; r <= RUNS; r++) {
+  for (let r = 1; r <= opts.runs; r++) {
     const m0 = await cdp.send("Performance.enable").then(() => cdp.send("Performance.getMetrics")).catch(() => null);
-    const res = await cdp.send("Runtime.evaluate", { expression: PAGE_PROBE + "(" + WINDOW_MS + ")", awaitPromise: true, returnByValue: true });
-    if (res.exceptionDetails) { console.error("PROBE_ERROR", JSON.stringify(res.exceptionDetails).slice(0, 300)); process.exit(1); }
+    const res = await cdp.send("Runtime.evaluate", { expression: PAGE_PROBE + "(" + opts.windowMs + ")", awaitPromise: true, returnByValue: true });
+    if (res.exceptionDetails) { cdp.close(); throw new Error("PROBE_ERROR " + JSON.stringify(res.exceptionDetails).slice(0, 300)); }
     const m1 = await cdp.send("Performance.getMetrics").catch(() => null);
     const pick = (m, k) => { const x = m && m.metrics.find((e) => e.name === k); return x ? x.value : null; };
-    const row = Object.assign({ label: LABEL, run: r, target: (page.url || "").slice(0, 60), ua: null }, res.result.value, {
+    const row = Object.assign({ label: opts.label, run: r, target: (page.url || "").slice(0, 60), ua: null }, res.result.value, {
       heap: { start: pick(m0, "JSHeapUsedSize"), end: pick(m1, "JSHeapUsedSize"), nodesStart: pick(m0, "Nodes"), nodesEnd: pick(m1, "Nodes") },
     });
     const line = JSON.stringify(row);
     console.log(line);
     out.push(line);
-    if (r < RUNS) await new Promise((ok) => setTimeout(ok, GAP_MS));
+    if (r < opts.runs) await new Promise((ok) => setTimeout(ok, opts.gapMs));
   }
   cdp.close();
-  if (OUT) {
+  return out;
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const out = await runSession(opts);
+  if (opts.out) {
     const fs = require("fs");
-    fs.appendFileSync(OUT, out.join("\n") + "\n");
-    console.error("appended " + out.length + " runs to " + OUT);
+    fs.appendFileSync(opts.out, out.join("\n") + "\n");
+    console.error("appended " + out.length + " runs to " + opts.out);
   }
-})().catch((e) => { console.error("PROBE_FAIL", e.message); process.exit(1); });
+}
+
+if (require.main === module) {
+  main().catch((e) => {
+    const msg = e && e.message || String(e);
+    console.error(/^USAGE:/.test(msg) ? msg : "PROBE_FAIL " + msg);
+    process.exit(1);
+  });
+}
+
+module.exports = { parseArgs, selectPage, visibilityRefusal, RENDERER_URL_PATTERN, PAGE_PROBE };

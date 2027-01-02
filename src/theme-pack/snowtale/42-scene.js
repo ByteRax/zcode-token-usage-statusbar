@@ -25,6 +25,7 @@ function raxSnowSimClock(simulation, fallback) { return simulation && typeof sim
 function raxCreateSnowTaleScene(opts) {
   var Pixi = opts.Pixi, doc = opts.document, simulation = opts.simulation;
   var host = opts.host, assets = null, root = null, actorRoot = null, disposed = false;
+  var wakes = opts.wakes || null, wakesBackends = opts.wakesBackends || null;   /* IF-R2.0 §4a：GPU 后端实计出口（桥注入；分片夹具缺席＝零开销） */
   var appearance = (host && host.appearance) || "dark";
   var layers = null, animTime = 0, lastPileSigs = [];
   var renderDpr = 1, snowRenderer = null;
@@ -1913,6 +1914,8 @@ function raxCreateSnowTaleScene(opts) {
     render: function () {
       if (disposed || !root || !simulation) return;
       stats.frames++;
+      if (wakes) wakes.draw++;   /* 实计：一次 scene.render＝一次真实场景绘制（GPU／WebGL 后端分账；WebGPU 路径同经此处） */
+      if (wakesBackends) wakesBackends.webgl++;
       /* 上一帧的 GL 计数（Pixi 的提交发生在上一次 scene.render 之后）：只在调试模式装了计数器时有值。 */
       glFrame = debugOn ? { drawCalls: glCounters.drawCalls, instancedCalls: glCounters.instancedCalls, bufferDataBytes: glCounters.bufferDataBytes, bufferSubDataBytes: glCounters.bufferSubDataBytes } : null;
       glCounters.drawCalls = 0; glCounters.instancedCalls = 0; glCounters.bufferDataBytes = 0; glCounters.bufferSubDataBytes = 0;

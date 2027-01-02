@@ -1726,5 +1726,152 @@ class TestGitignoreEntry(unittest.TestCase):
         self.assertRegex(text, r"(?m)^dist/theme/?\s*$")
 
 
+def _req(url):
+    import urllib.request
+    return urllib.request.Request(url)
+
+
+class _ClosingBytes:
+    """_open_live 桩的响应替身：with 语句＋有界 read（与 urlopen 的 resp.read(n) 同形）"""
+
+    def __init__(self, data):
+        self._data = data
+
+    def read(self, n=-1):
+        return self._data[:n] if 0 <= n < len(self._data) else self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class TestLiveCatalogHopCheck(unittest.TestCase):
+    """06 额外审查项：fetch_live_catalog 的逐跳校验，与客户端 domain-theme 下载器（specs §5 规则 1）同口径。
+    基线反例：函数体只判初始 URL https，urllib.request.urlopen 直接跟随任意跳转——中间跳到非许可主机、
+    降级 http、异端口、带 userinfo 的地址都无人拦截；dry-run --live 成功不等于逐跳安全。
+    修复口径：初始 URL 解析（无 userinfo／无 IPv6 字面量／主机合法／端口缺省 443）＋每跳 https＋
+    主机 ∈ 源自身主机 ∪ 该源 redirectHosts＋端口恒等＋≤3 跳；违规 unsafe_redirect（区别于网络类失败，
+    不吞成 offline）；任何失败不写接受状态（「先拉后写」的次序由 TestLiveGate.test_lower_sequence_rejected_
+    as_replayed 锁住）；不扩白名单（只用信任根声明的主机）、不记录带时效的地址（错误与回执只带主机名／模板 URL）。"""
+
+    TRUST = {
+        "schema": 1, "channel": "stable",
+        "sources": [{
+            "id": "github",
+            "redirectHosts": ["release-assets.githubusercontent.com", "objects.githubusercontent.com"],
+            "catalog": "https://github.com/ByteRax/zcode-token-usage-statusbar/releases/download/themes-catalog/<channel>.json",
+            "objects": "https://github.com/ByteRax/zcode-token-usage-statusbar/releases/download/themes-objects/<assetName>",
+        }],
+        "test": False,
+    }
+    INITIAL = "https://github.com/ByteRax/zcode-token-usage-statusbar/releases/download/themes-catalog/stable.json"
+
+    def setUp(self):
+        self.mod = _load_mod()
+
+    def test_initial_url_rules_match_client_purl(self):
+        split = self.mod._split_https_url
+        self.assertEqual(split(self.INITIAL), ("github.com", 443))
+        self.assertEqual(split("https://127.0.0.1:8443/stable.json"), ("127.0.0.1", 8443))
+        for bad in ["http://github.com/x", "ftp://github.com/x", "https://user:pass@github.com/x",
+                    "https://token@github.com/x", "https://[::1]/x", "https://github.com:0/x",
+                    "https://github.com:70000/x", "https:///path", "https:///x", "not-a-url",
+                    "https://github.com:443xx/x"]:
+            self.assertIsNone(split(bad), bad)
+
+    def test_fetch_rejects_non_https_catalog_source_before_any_network(self):
+        trust = {"channel": "stable", "sources": [{"catalog": "http://github.com/x/<channel>.json",
+                                                   "objects": "https://github.com/x/<assetName>"}]}
+        with unittest.mock.patch.object(self.mod, "_open_live", side_effect=AssertionError("不得触网")):
+            with self.assertRaises(self.mod.ThemePkgError) as cm:
+                self.mod.fetch_live_catalog(trust)
+        self.assertEqual(cm.exception.code, "unsafe_redirect")
+
+    def test_hop_rules_https_hosts_port_no_userinfo(self):
+        check = self.mod._hop_allowed
+        self.assertIsNone(check(self.INITIAL, "github.com", 443, {"release-assets.githubusercontent.com"}))
+        self.assertIsNone(check("https://release-assets.githubusercontent.com/obj/x.br",
+                                "github.com", 443, {"release-assets.githubusercontent.com"}))
+        for url in ["https://evil.example/stable.json", "http://github.com/stable.json",
+                    "http://release-assets.githubusercontent.com/x", "https://objects.githubusercontent.com:8443/x",
+                    "https://token@github.com/x", "https://[::1]/x", "https://github.com.evil.example/x"]:
+            with self.assertRaises(self.mod.ThemePkgError) as cm:
+                check(url, "github.com", 443, {"release-assets.githubusercontent.com"})
+            self.assertEqual(cm.exception.code, "unsafe_redirect", url)
+
+    def test_port_follows_source_template(self):
+        check = self.mod._hop_allowed
+        self.assertIsNone(check("https://127.0.0.1:8443/a", "127.0.0.1", 8443, {"objects.test.example"}))
+        self.assertIsNone(check("https://objects.test.example:8443/a", "127.0.0.1", 8443, {"objects.test.example"}))
+        with self.assertRaises(self.mod.ThemePkgError) as cm:
+            check("https://objects.test.example:9443/a", "127.0.0.1", 8443, {"objects.test.example"})
+        self.assertEqual(cm.exception.code, "unsafe_redirect")
+
+    def test_redirect_handler_allows_within_list_and_enforces_three_hops(self):
+        handler = self.mod._LiveRedirectHandler("github.com", 443, {"release-assets.githubusercontent.com"})
+        first = handler.redirect_request(_req("https://github.com/a"), None, 302, "Found",
+                                         {"location": "https://release-assets.githubusercontent.com/b"},
+                                         "https://release-assets.githubusercontent.com/b")
+        self.assertIsNotNone(first)
+        self.assertEqual(first.full_url, "https://release-assets.githubusercontent.com/b")
+        h2 = self.mod._LiveRedirectHandler("github.com", 443, set())
+        req = _req("https://github.com/0")
+        for i in range(1, 4):
+            u = "https://github.com/%d" % i
+            self.assertIsNotNone(h2.redirect_request(req, None, 302, "Found", {"location": u}, u))
+            req = _req(u)
+        with self.assertRaises(self.mod.ThemePkgError) as cm:
+            h2.redirect_request(req, None, 302, "Found", {"location": "https://github.com/4"}, "https://github.com/4")
+        self.assertEqual(cm.exception.code, "unsafe_redirect", "第 4 跳拒绝（客户端同口径 ≤3）")
+
+    def test_redirect_handler_rejects_http_downgrade_and_foreign_host(self):
+        handler = self.mod._LiveRedirectHandler("github.com", 443, {"release-assets.githubusercontent.com"})
+        for target in ["http://release-assets.githubusercontent.com/b", "https://evil.example/b",
+                       "https://release-assets.githubusercontent.com:8443/b",
+                       "https://user@release-assets.githubusercontent.com/b"]:
+            with self.assertRaises(self.mod.ThemePkgError) as cm:
+                handler.redirect_request(_req("https://github.com/a"), None, 302, "Found",
+                                         {"location": target}, target)
+            self.assertEqual(cm.exception.code, "unsafe_redirect", target)
+
+    def test_fetch_returns_original_url_and_bytes_via_allowed_hops(self):
+        body = b'{"schema": 1, "sequence": 1202}'
+        with unittest.mock.patch.object(self.mod, "_open_live", return_value=_ClosingBytes(body)) as fake_open:
+            raw, url = self.mod.fetch_live_catalog(self.TRUST)
+        self.assertEqual(raw, body)
+        self.assertEqual(url, self.INITIAL, "回执与日志只带信任根模板 URL，不带带时效的跳转地址")
+        opened_url = fake_open.call_args[0][1]
+        self.assertEqual(opened_url, self.INITIAL)
+        self.assertIsInstance(fake_open.call_args[0][0], self.mod._LiveRedirectHandler, "opener 装了逐跳门")
+
+    def test_fetch_failures_fail_closed_with_honest_codes(self):
+        cases = [
+            (TimeoutError("timed out"), "offline"),
+            (ConnectionResetError("reset"), "offline"),
+            (self.mod.ThemePkgError("unsafe_redirect", "跳转主机不在许可列表"), "unsafe_redirect"),
+        ]
+        for exc, code in cases:
+            with unittest.mock.patch.object(self.mod, "_open_live", side_effect=exc):
+                with self.assertRaises(self.mod.ThemePkgError) as cm:
+                    self.mod.fetch_live_catalog(self.TRUST)
+            self.assertEqual(cm.exception.code, code, repr(exc))
+
+    def test_fetch_oversize_rejected(self):
+        big = b"x" * (self.mod.CATALOG_MAX_BYTES + 1)
+        with unittest.mock.patch.object(self.mod, "_open_live", return_value=_ClosingBytes(big)):
+            with self.assertRaises(self.mod.ThemePkgError) as cm:
+                self.mod.fetch_live_catalog(self.TRUST)
+        self.assertEqual(cm.exception.code, "too_large")
+
+    def test_trust_without_catalog_source_is_channel_unconfigured(self):
+        for trust in [{}, {"channel": "stable"}, {"channel": "stable", "sources": [{}]},
+                      {"channel": "stable", "sources": [{"catalog": ""}]}]:
+            with self.assertRaises(self.mod.ThemePkgError) as cm:
+                self.mod.fetch_live_catalog(trust)
+            self.assertEqual(cm.exception.code, "channel_unconfigured", trust)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

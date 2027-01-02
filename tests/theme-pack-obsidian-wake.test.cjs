@@ -375,12 +375,14 @@ test("真机回修③：遮挡期间收到 policy 变化 → 撤遮挡后按新�
   const coversInDom = [];
   hijackCovers(doc, coversInDom);
   const { api, inst, nonce } = activate(ctx, null);
-  /* 面板遮挡期间 trial 挂载（s7k：面板停用→再启用的全程面板都开着） */
+  /* 面板遮挡期间 trial 挂载（s7k：面板停用→再启用的全程面板都开着）。
+   * FIXOBS R1（规格 §9.1 #30① 勘误①落包）：首帧前 covered 豁免——遮挡中挂载首帧必须照出、
+   * 首帧拍不暂停；转正（promote）后 covered 恢复计数，下方「维持暂停」断言原样保留。 */
   const dlg = makeEl("div", { role: "dialog" });
   coversInDom.push(dlg);
   mountInstance(ctx, api, inst, nonce, "trial");
   const coverObs = findCoverObserver(mo.obs, doc);
-  assert.equal(api.status().resources.tickers, 0, "遮挡中挂载不占循环（正确暂停）");
+  assert.ok(api.status().frames >= 1, "遮挡中挂载首帧照出（#30①：首帧前豁免 covered，不得 8s init_failed）");
   /* 遮挡中 policy → static level 3 */
   api.receive(policyMsg(inst, nonce, 1, 3, "static"));
   advanceMs(clock, 1000, 100);

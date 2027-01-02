@@ -55,16 +55,39 @@
  if (!plain(doc) || doc.v !== 1 || doc.themeId !== tid || !str(doc.lockDigest) || !HEX.test(doc.lockDigest) || doc.lockDigest + ".json" !== name || !plain(doc.settings) || !plain(doc.projected)) return { bad: true };
  return { snap: doc };
  }
+ 
+
+
+ function durableSync(p) {
+ try {
+ if (typeof fs.openSync !== "function" || typeof fs.fsyncSync !== "function") return;
+ const fd = fs.openSync(p, "r+");
+ try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+ } catch (e) { if (e && e.code === "EINVAL") return; throw e; }
+ }
  function writeSnapshot(tid, digest, settings, projected) {
  const body = JSON.stringify({ v: 1, themeId: tid, lockDigest: digest, at: now(), settings, projected });
- if (body.length > SNAP_BYTES) throw err("invalid_config", "settings snapshot too large");
+ 
+
+ if (Buffer.byteLength(body, "utf8") > SNAP_BYTES) throw err("invalid_config", "settings snapshot too large");
  const dir = snapDir(tid), olds = [];
  let names = [];
  try { names = fs.readdirSync(dir); } catch (e) {}
  for (const n of names) if (/^[0-9a-f]{64}\.json$/.test(n) && n !== digest + ".json") { try { olds.push({ n, at: fs.statSync(path.join(dir, n)).mtimeMs }); } catch (e2) {} }
  olds.sort((a, b) => a.at - b.at);   
- while (olds.length >= SNAP_MAX) { try { fs.unlinkSync(path.join(dir, olds.shift().n)); } catch (e3) {} }
- wAtom(snapFile(tid, digest), body);
+ 
+
+ const abs = snapFile(tid, digest), t = abs + ".tmp-" + rid(6);
+ try {
+ fs.mkdirSync(path.dirname(abs), { recursive: true, mode: 448 });
+ fs.writeFileSync(t, body, { mode: 384 });
+ durableSync(t);
+ const back = fs.readFileSync(t);
+ if (back.length !== Buffer.byteLength(body, "utf8") || back.toString("utf8") !== body) throw err("io_error", "settings snapshot readback mismatch");
+ fs.renameSync(t, abs);
+ } catch (e) { try { fs.unlinkSync(t); } catch (e2) {} throw e; }
+ const excess = olds.length + 1 - SNAP_MAX;
+ for (let i = 0; i < excess; i++) { try { fs.unlinkSync(path.join(dir, olds[i].n)); } catch (e3) {} }
  }
  function touchSnapshots(tid, cur) {
  let names;
@@ -1997,6 +2020,16 @@
  const cutoff = now() - STAGE_AGE;
  for (const sub of ["locks", "catalog", "objects", "."]) {   
  for (const name of ls(sub)) if (/\.tmp-[0-9a-f]{12}$/.test(name)) { const abs = path.join(assetsRoot, sub, name); try { if (fs.statSync(abs).mtimeMs < cutoff) fs.unlinkSync(abs); } catch (e) {} }
+ }
+ 
+
+ for (const tid of ls("settings-snapshots")) {
+ if (!tidOk(tid)) continue;
+ for (const name of ls(path.join("settings-snapshots", tid))) {
+ if (!/\.tmp-[0-9a-f]{12}$/.test(name)) continue;
+ const abs = path.join(assetsRoot, "settings-snapshots", tid, name);
+ try { if (fs.statSync(abs).mtimeMs < cutoff) fs.unlinkSync(abs); } catch (e) {}
+ }
  }
  if (!fs.existsSync(stg()) || flights.size) return;
  for (const name of fs.readdirSync(stg())) {

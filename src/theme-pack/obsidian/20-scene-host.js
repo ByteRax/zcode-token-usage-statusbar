@@ -89,6 +89,13 @@ function zuObsidianCreateInstance(boot) {
   var WEATHER_KEYS = { __raxTheme: 1, dir: 1, instance: 1, type: 1, version: 1, generation: 1, seq: 1, source: 1, kind: 1, scene: 1, wind: 1, light: 1 };
   var lastWeatherSeq = null, weatherLight = "neutral";
   var previewName = null, previewUntil = 0, previewTimer = null;
+  /* R2（IF-R2.0 §5）：隐藏硬停——hiddenPaused＋hiddenGeneration 由隐藏处理第一句原子置位（先于
+   * 几何／工作区 gate／强制绘制／异步初始化）；rimResync 的 rAF/定时器句柄入账可撤。
+   * R2（IF-R2.0 §4a）：本实例的 wakes 主世界累计与两 Worker 槽（槽值由各控制器 info().workerCt 现算合并）。 */
+  var hiddenPaused = false, hiddenGeneration = 0;
+  var rimResyncRaf = null, rimResyncTimer = null;
+  var wakes = { scheduled: 0, fired: 0, draw: 0, layout: 0, workerTicks: 0, audio: 0, ipc: 0 };
+  var WAKES_ZERO = { scheduled: 0, fired: 0, draw: 0, layout: 0, workerTicks: 0, audio: 0, ipc: 0 };
 
   function nowMs() {
     try { return typeof performance === "object" && performance && typeof performance.now === "function" ? performance.now() : Date.now(); }
@@ -96,6 +103,7 @@ function zuObsidianCreateInstance(boot) {
   }
   function send(type, payload) {
     if (disposed || typeof post !== "function") return;
+    wakes.ipc++; /* R2（IF-R2.0 §4a，W2 三包统一口径）：ipc＝主题自发 postMessage 出站尝试次数（含失败）——post 前计数，桥死不少计 */
     var msg = { __raxTheme: nonce, dir: "pkg", instance: instanceId, type: type };
     if (payload) Object.keys(payload).forEach(function (k) { msg[k] = payload[k]; });
     try { post(msg); } catch (e) { }
@@ -128,6 +136,44 @@ function zuObsidianCreateInstance(boot) {
 
   function fxEnabled() {
     return settings.enableRim === true && typeof settings.lightFx === "string" && settings.lightFx !== "legacy";
+  }
+
+  /* R2（IF-R2.0 §5）：隐藏硬停与回前台恢复。
+   * enterHidden 的第一句就是「原子标记 paused＋换代际令牌」，先于几何、工作区 gate、强制绘制和
+   * 异步初始化；随后按序硬停：主线程回退循环 → 延迟任务/定时器（rim/horizon/ripple/resize/语义光
+   * 脉冲）→ 两 Worker（generation+ack 验停，超时安全销毁、回前台重建）→ 控制器暂停态下发。
+   * 全程零 DOM 扫描、零布局读写、零强制绘制。 */
+  function cancelDelayedWork() {
+    if (syncTimer !== null) { try { window.clearTimeout(syncTimer); } catch (e) { } syncTimer = null; }
+    if (wsSyncTimer !== null) { try { window.clearTimeout(wsSyncTimer); } catch (e) { } wsSyncTimer = null; }
+    if (submitKickTimer !== null) { try { window.clearTimeout(submitKickTimer); } catch (e) { } submitKickTimer = null; }
+    if (imeCommitTimer !== null) { try { window.clearTimeout(imeCommitTimer); } catch (e) { } imeCommitTimer = null; imeCommitArmed = false; }
+    if (policyStepTimer !== null) { try { window.clearTimeout(policyStepTimer); } catch (e) { } policyStepTimer = null; }
+    if (previewTimer !== null) { try { window.clearTimeout(previewTimer); } catch (e) { } previewTimer = null; }
+    if (rimResyncRaf !== null) { try { window.cancelAnimationFrame(rimResyncRaf); } catch (e) { } rimResyncRaf = null; }
+    if (rimResyncTimer !== null) { try { window.clearTimeout(rimResyncTimer); } catch (e) { } rimResyncTimer = null; }
+    rimResyncPending = false;
+  }
+  function enterHidden() {
+    hiddenPaused = true;
+    hiddenGeneration++;
+    var gen = hiddenGeneration;
+    stopLoop();
+    cancelDelayedWork();
+    clearSemanticPreview();
+    if (rimCtrl && typeof rimCtrl.clearPointer === "function") rimCtrl.clearPointer();
+    if (fxCtrl && typeof fxCtrl.clearPointer === "function") fxCtrl.clearPointer();
+    if (horizonCtrl && typeof horizonCtrl.hardStop === "function") horizonCtrl.hardStop(gen);
+    if (rippleCtrl && typeof rippleCtrl.hardStop === "function") rippleCtrl.hardStop(gen);
+    configureControllers(true, blurPaused);
+  }
+  function resumeFromHidden() {
+    hiddenPaused = false;
+    hiddenGeneration++;
+    /* 不补过期成功光：语义光按到期时间在控制器内回落；这里只重建失能 Worker 并重验几何 */
+    if (horizonCtrl && typeof horizonCtrl.resumeFromHidden === "function") horizonCtrl.resumeFromHidden();
+    if (rippleCtrl && typeof rippleCtrl.resumeFromHidden === "function") rippleCtrl.resumeFromHidden();
+    syncScene(true);
   }
 
   function applyPaletteCss() {
@@ -179,7 +225,7 @@ function zuObsidianCreateInstance(boot) {
   /* 主线程 rAF 只在「有东西要画」时继续：某效果启用且其控制器判定需要帧（动画中／有脏区）；
    * 全部静态收敛后 stopLoop 休眠，等下一次失效事件（不要轮询）。 */
   function effectWantsFrames() {
-    if (disposed || suspended || blurPaused || lastPaused) return false;
+    if (disposed || suspended || blurPaused || lastPaused || hiddenPaused) return false;
     var amb = effectiveAmbient();
     if (amb <= 0.005) return false;
     if (settings.enableHorizon && !horizonOffloaded() && horizonCtrl && typeof horizonCtrl.needsFrame === "function" && horizonCtrl.needsFrame()) return true;
@@ -190,6 +236,8 @@ function zuObsidianCreateInstance(boot) {
   }
 
   function configureControllers(paused, softPaused) {
+    /* R2（IF-R2.0 §5）：隐藏期任何配置下发都不得解除硬停——paused 一律钳为 true */
+    if (hiddenPaused) paused = true;
     var effAmbient = effectiveAmbient();
     var frostAttr = false;
     try { frostAttr = !!(document.documentElement && typeof document.documentElement.getAttribute === "function" && document.documentElement.getAttribute("data-zu-frostrink-frozen") === "1"); } catch (e) { }
@@ -273,24 +321,31 @@ function zuObsidianCreateInstance(boot) {
    * transitionrun（capture）／workspace 子树 mutation（父容器移动／节点重挂）都只打脏标＋合并成
    * 一帧后再读布局：先读完（FindComposer＋offsetParent），再写样式。静态策略走定时器重绘，不占 rAF。 */
   function markRimBoundsDirty() {
-    if (disposed) return;
+    if (disposed || hiddenPaused) return; /* R2：隐藏期只记脏、不排 rAF/timer（回前台重验） */
     if (rimCtrl && typeof rimCtrl.invalidateBounds === "function") rimCtrl.invalidateBounds();
     scheduleRimResync();
   }
   function scheduleRimResync() {
-    if (disposed || rimResyncPending || typeof window.setTimeout !== "function") return;
+    if (disposed || hiddenPaused || rimResyncPending || typeof window.setTimeout !== "function") return;
     rimResyncPending = true;
     var fire = function () {
+      rimResyncRaf = null;
+      rimResyncTimer = null;
       rimResyncPending = false;
-      if (disposed) return;
+      if (disposed || hiddenPaused) return; /* 隐藏期到达的 resync 直接丢弃，回前台 syncScene(true) 重验 */
       resyncRimGeometry();
     };
-    if (!staticActive() && typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(fire);
-    else window.setTimeout(fire, 16);
+    if (!staticActive() && typeof window.requestAnimationFrame === "function") {
+      wakes.scheduled++;
+      rimResyncRaf = window.requestAnimationFrame(fire);
+    } else {
+      rimResyncTimer = window.setTimeout(fire, 16);
+    }
   }
   function resyncRimGeometry() {
-    if (disposed || !rimCtrl) return;
+    if (disposed || hiddenPaused || !rimCtrl) return;
     var comp = zuObsidianFindComposer(document, window);
+    wakes.layout++;
     if (comp) {
       lastCompRect = comp.rect;
       rimCtrl.syncGeometry(comp);
@@ -474,16 +529,38 @@ function zuObsidianCreateInstance(boot) {
 
   function syncScene(forceDraw) {
     if (disposed || typeof document === "undefined" || typeof window === "undefined") return false;
+    /* R2（IF-R2.0 §5）：隐藏期零 DOM 扫描／零布局读／零强制绘制——只把暂停态下发控制器。
+     * （enterHidden 已先于本函数完成硬停；这里挡住隐藏期间 env/policy/link 等事件驱动的重验。） */
+    if (hiddenPaused) {
+      configureControllers(true, blurPaused);
+      stopLoop();
+      return true;
+    }
     var gate = zuThemeReadWorkspaceGate(document, window, env.mobile, env.busy);
-    if (!gate.verified) return false;
+    if (!gate.verified) {
+      /* R2：无工作区／shell 已断开的早退路径——先暂停（在 enterHidden 硬停之后），再早退。
+       * 旧逻辑在此直接 return，控制器与回退循环沿用旧暂停态继续跑。 */
+      lastPaused = true;
+      lastSoftPaused = blurPaused;
+      configureControllers(true, blurPaused);
+      stopLoop();
+      return false;
+    }
     lastAppearance = gate.appearance || "dark";
     lastIsHome = gate.viewKind === "home";
-    var paused = suspended || gate.hidden || gate.covered;
+    /* FIXOBS（R2 W3 回归 R1，规格 §9.1 勘误①/#30①）：首帧前任何实例（试用与实载）忽略遮挡——
+     * 面板本身就在网关遮挡清单里，不豁免则「面板开着点启用/试用」永远没有首帧（真机 8s
+     * init_failed）；试用转正（promote）前继续忽略，隐藏图层里不停帧。hidden（visibilityState）
+     * 不是遮挡，任何阶段都不豁免。首帧后实载实例恢复读遮挡：面板未关则下一拍挂起。 */
+    var coverExempt = trial || !firstFrameSent;
+    var paused = suspended || gate.hidden || (gate.covered && !coverExempt);
     lastPaused = paused;
     lastSoftPaused = blurPaused;
 
     applyPaletteCss();
 
+    /* R2（IF-R2.0 §4a）：一次全量 DOM 扫描＝gate＋workspace＋composer 的强制布局读，计一次 layout */
+    wakes.layout++;
     var ws = zuObsidianFindWorkspaceFrame(document, window);
     var comp = zuObsidianFindComposer(document, window);
     lastCompRect = comp ? comp.rect : null;
@@ -525,6 +602,7 @@ function zuObsidianCreateInstance(boot) {
     }
     configureControllers(paused, blurPaused);
     if (rippleCtrl && typeof rippleCtrl.setCalmZones === "function") {
+      if (ws) wakes.layout++; /* R2：静区扫描含 querySelectorAll＋getBoundingClientRect＋getComputedStyle */
       rippleCtrl.setCalmZones(ws ? measureCalmZones(ws.frame, ws.rect, lastCompRect) : []);
     }
     rimCtrl.syncGeometry(comp);
@@ -553,7 +631,7 @@ function zuObsidianCreateInstance(boot) {
         observedRoot = ws.root;
         if (observedRoot) {
           wsMo = new window.MutationObserver(function () {
-            if (disposed) return;
+            if (disposed || hiddenPaused) return; /* R2：隐藏期不扫 DOM、不排 timer（回前台统一重验） */
             var disconnected = (bgLayer && bgLayer.isConnected === false) ||
               (observedFrame && observedFrame.isConnected === false) ||
               (observedComp && observedComp.isConnected === false);
@@ -582,7 +660,8 @@ function zuObsidianCreateInstance(boot) {
   }
 
   function renderFrame(dt, force) {
-    if (disposed) return false;
+    /* R2（IF-R2.0 §5）：强制 draw 不得越过暂停——隐藏／暂停／挂起下本函数直接拒绝（含 force=true） */
+    if (disposed || hiddenPaused || suspended || lastPaused) return false;
     var ok = false;
     var t = nowMs();
     var amb = effectiveAmbient();
@@ -593,7 +672,9 @@ function zuObsidianCreateInstance(boot) {
     if (horizonCtrl && settings.enableHorizon && !horizonOffloaded() && amb > 0.005 && (force || t - lastHorizonMs >= horizonInterval)) {
       var hDt = force || lastHorizonMs <= 0 ? dt : Math.min(0.08, Math.max(0.004, (t - lastHorizonMs) / 1000));
       lastHorizonMs = t;
-      ok = horizonCtrl.draw(hDt) || ok;
+      var hDrew = horizonCtrl.draw(hDt);
+      if (hDrew) wakes.draw++; /* R2：主线程实际绘制（Worker 代跑不计主线程 draw） */
+      ok = hDrew || ok;
     }
     if (rippleCtrl && settings.enableRipple && !rippleOffloaded() && amb > 0.005) {
       var rippleBusy = typeof rippleCtrl.isBusy === "function" && rippleCtrl.isBusy();
@@ -601,17 +682,23 @@ function zuObsidianCreateInstance(boot) {
       if (force || t - lastRippleMs >= rippleInterval) {
         var rDt = force || lastRippleMs <= 0 ? dt : Math.min(0.08, Math.max(0.004, (t - lastRippleMs) / 1000));
         lastRippleMs = t;
-        ok = rippleCtrl.draw(rDt) || ok;
+        var rDrew = rippleCtrl.draw(rDt);
+        if (rDrew) wakes.draw++;
+        ok = rDrew || ok;
       }
     }
     /* W2（P1）：rim 不再每帧读布局——几何失效由 scroll／transitionrun／mutation／RO 触发
      * markRimBoundsDirty → 合并一帧后统一「读完再写」（resyncRimGeometry）。 */
     if (rimCtrl && settings.enableRim && !fxEnabled() && amb > 0.005) {
-      ok = rimCtrl.draw(dt, force) || ok;
+      var rimDrew = rimCtrl.draw(dt, force);
+      if (rimDrew) wakes.draw++;
+      ok = rimDrew || ok;
     }
     /* W4：2.1 光效层（lightFx≠legacy）——同一输入框边、同一失效路径；0 强度／禁用不驱动空循环 */
     if (fxCtrl && fxEnabled() && amb > 0.005) {
-      ok = fxCtrl.draw(dt, force) || ok;
+      var fxDrew = fxCtrl.draw(dt, force);
+      if (fxDrew) wakes.draw++;
+      ok = fxDrew || ok;
     }
     if (settings.enablePalette && !ok) ok = true;
     if (ok) framesDrawn++;
@@ -628,23 +715,25 @@ function zuObsidianCreateInstance(boot) {
 
   function startLoop() {
     /* W2：启动前即按实际需要判定——静态策略／零预算下不占任何 rAF 动画帧 */
-    if (disposed || rafId !== null || suspended || blurPaused || !effectWantsFrames()) return;
+    if (disposed || rafId !== null || suspended || blurPaused || hiddenPaused || !effectWantsFrames()) return;
     if (typeof window.requestAnimationFrame !== "function") return;
     lastTs = nowMs();
     res.add("tickers", 1);
+    wakes.scheduled++;
     function tick(ts) {
-      if (disposed || suspended || blurPaused) { stopLoop(); return; }
+      if (disposed || suspended || blurPaused || hiddenPaused || lastPaused) { stopLoop(); return; }
+      wakes.fired++;
       var dt = Math.min(0.08, Math.max(0.004, ((ts || nowMs()) - lastTs) / 1000));
       lastTs = ts || nowMs();
       renderFrame(dt, false);
-      if (effectWantsFrames()) rafId = window.requestAnimationFrame(tick);
+      if (effectWantsFrames()) { wakes.scheduled++; rafId = window.requestAnimationFrame(tick); }
       else stopLoop();
     }
     rafId = window.requestAnimationFrame(tick);
   }
 
   function onPointerMove(e) {
-    if (disposed || suspended || !e) return;
+    if (disposed || suspended || hiddenPaused || !e) return;
     if (rimCtrl && settings.enableRim && !fxEnabled()) {
       var active = rimCtrl.updatePointer(e.clientX, e.clientY);
       if (active) startLoop();
@@ -680,7 +769,7 @@ function zuObsidianCreateInstance(boot) {
     var el = compEl || observedComp;
     if (!el || typeof el.setAttribute !== "function") return;
     try { el.removeAttribute("data-zu-obs-submit-kick"); } catch (e) { }
-    try { void el.offsetWidth; } catch (e) { }
+    try { void el.offsetWidth; wakes.layout++; } catch (e) { } /* R2：强制布局读计入 */
     try { el.setAttribute("data-zu-obs-submit-kick", "1"); } catch (e) { }
     if (submitKickTimer !== null) { try { window.clearTimeout(submitKickTimer); } catch (e) { } submitKickTimer = null; }
     submitKickTimer = window.setTimeout(function () {
@@ -696,16 +785,16 @@ function zuObsidianCreateInstance(boot) {
     return !!(t && typeof t.closest === "function" && t.closest("[data-composer-layout]"));
   }
   function onCompositionStart(e) {
-    if (disposed || suspended || !e || !inComposerTarget(e.target)) return;
+    if (disposed || suspended || hiddenPaused || !e || !inComposerTarget(e.target)) return;
     composing = true;
     imeCommitArmed = false;
   }
   function onCompositionUpdate(e) {
-    if (disposed || suspended || !e || !inComposerTarget(e.target)) return;
+    if (disposed || suspended || hiddenPaused || !e || !inComposerTarget(e.target)) return;
     composing = true;
   }
   function onCompositionEnd(e) {
-    if (disposed || suspended || !e || !inComposerTarget(e.target)) return;
+    if (disposed || suspended || hiddenPaused || !e || !inComposerTarget(e.target)) return;
     composing = false;
     var text = typeof e.data === "string" ? e.data : "";
     if (!text) { imeCommitArmed = false; return; }   /* 取消／清空：零波 */
@@ -714,7 +803,7 @@ function zuObsidianCreateInstance(boot) {
     imeCommitTimer = window.setTimeout(function () { imeCommitTimer = null; imeCommitArmed = false; }, 350);
   }
   function onComposerInput(e) {
-    if (disposed || suspended || !e || !inComposerTarget(e.target)) return;
+    if (disposed || suspended || hiddenPaused || !e || !inComposerTarget(e.target)) return;
     if (!imeCommitArmed) return;   /* 合并：仅 IME 上屏后的首个 input 触发；普通键入走 keydown 打字波 */
     imeCommitArmed = false;
     if (imeCommitTimer !== null) { try { window.clearTimeout(imeCommitTimer); } catch (er) { } imeCommitTimer = null; }
@@ -733,6 +822,7 @@ function zuObsidianCreateInstance(boot) {
     if (cx === null && targetEl && typeof targetEl.getBoundingClientRect === "function") {
       try {
         var rb = targetEl.getBoundingClientRect();
+        wakes.layout++; /* R2：光标几何兜底读一次布局 */
         if (rb && rb.width > 0 && rb.height > 0) { cx = rb.left + rb.width * 0.5; cy = rb.top + rb.height * 0.85; }
       } catch (e2) { cx = null; }
     }
@@ -776,7 +866,7 @@ function zuObsidianCreateInstance(boot) {
   }
 
   function onPointerDown(e) {
-    if (disposed || suspended || !e) return;
+    if (disposed || suspended || hiddenPaused || !e) return;
     var t = e.target;
     if (t && typeof t.closest === "function") {
       var sendBtn = t.closest('[data-testid="v4-composer-send"]');
@@ -797,7 +887,7 @@ function zuObsidianCreateInstance(boot) {
   function onKeyDown(e) {
     /* 组合输入期间（isComposing／keyCode 229／composition 标志）一律忽略：候选确认的 Enter
      * 不触发 submitPulse，打字波也不与 IME 上屏波叠加（03 §3）。 */
-    if (disposed || suspended || !e || e.isComposing || e.keyCode === 229 || composing) return;
+    if (disposed || suspended || hiddenPaused || !e || e.isComposing || e.keyCode === 229 || composing) return;
     var compEl = e.target && typeof e.target.closest === "function" ? e.target.closest("[data-composer-layout]") : null;
     if (!compEl) return;
     if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -833,11 +923,20 @@ function zuObsidianCreateInstance(boot) {
 
   function onVisibilityChange() {
     if (disposed) return;
+    /* R2（IF-R2.0 §5）：隐藏→enterHidden（第一句原子标记＋换代际后硬停）；恢复→resumeFromHidden */
+    var hiddenNow = false;
+    try { hiddenNow = typeof document !== "undefined" && document.visibilityState === "hidden"; } catch (e) { hiddenNow = false; }
+    if (hiddenNow) { enterHidden(); return; }
+    if (hiddenPaused) { resumeFromHidden(); return; }
     syncScene(false);
   }
 
   function onWindowBlur() {
     if (disposed) return;
+    /* R2：隐藏中的 blur 只走硬停通道，软暂停不得顶替（softPaused 语义仅限可见失焦） */
+    var hiddenNow = false;
+    try { hiddenNow = typeof document !== "undefined" && document.visibilityState === "hidden"; } catch (e) { hiddenNow = false; }
+    if (hiddenNow) { if (!hiddenPaused) enterHidden(); return; }
     blurPaused = true;
     stopLoop();
     if (rimCtrl) rimCtrl.clearPointer();
@@ -888,7 +987,7 @@ function zuObsidianCreateInstance(boot) {
     if (typeof window.MutationObserver === "function" && document.documentElement) {
       try {
         mo = new window.MutationObserver(function () {
-          if (disposed || syncTimer !== null) return;
+          if (disposed || hiddenPaused || syncTimer !== null) return; /* R2：隐藏期不排 timer */
           syncTimer = window.setTimeout(function () { syncTimer = null; if (!disposed) syncScene(false); }, 180);
         });
         mo.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-zu-frostrink-frozen"] });
@@ -903,7 +1002,7 @@ function zuObsidianCreateInstance(boot) {
       if (coverRoot) {
         try {
           coverMo = new window.MutationObserver(function (muts) {
-            if (disposed) return;
+            if (disposed || hiddenPaused) return; /* R2：隐藏期不扫 DOM、不排 timer */
             for (var mi = 0; mi < muts.length; mi++) {
               var m = muts[mi];
               if (!m) continue;
@@ -946,6 +1045,8 @@ function zuObsidianCreateInstance(boot) {
     if (wsMo) { try { wsMo.disconnect(); } catch (e) { } wsMo = null; }
     observedRoot = null;
     rimResyncPending = false;
+    if (rimResyncRaf !== null) { try { window.cancelAnimationFrame(rimResyncRaf); } catch (e) { } rimResyncRaf = null; }
+    if (rimResyncTimer !== null) { try { window.clearTimeout(rimResyncTimer); } catch (e) { } rimResyncTimer = null; }
     if (syncTimer !== null) { try { window.clearTimeout(syncTimer); } catch (e) { } syncTimer = null; }
     if (wsSyncTimer !== null) { try { window.clearTimeout(wsSyncTimer); } catch (e) { } wsSyncTimer = null; }
     if (submitKickTimer !== null) { try { window.clearTimeout(submitKickTimer); } catch (e) { } submitKickTimer = null; }
@@ -956,6 +1057,35 @@ function zuObsidianCreateInstance(boot) {
 
   function diag() {
     var hInfo = horizonCtrl && typeof horizonCtrl.info === "function" ? horizonCtrl.info() : null;
+    var rInfo = rippleCtrl && typeof rippleCtrl.info === "function" ? rippleCtrl.info() : null;
+    /* R2（IF-R2.0 §4a）：本实例主世界累计行＋两 Worker 槽（控制器 info().workerCt 现算合并；
+     * 按实例闭包持有，不用全局单例；无 Worker 时槽为零值——无活动即无计数，不伪造）。 */
+    function workerSlot(info) {
+      var ct = info && info.workerCt ? info.workerCt : null;
+      return {
+        scheduled: ct ? ct.scheduled : 0,
+        fired: ct ? ct.fired : 0,
+        draw: ct ? ct.draw : 0,
+        layout: ct ? ct.layout : 0,
+        workerTicks: ct ? ct.workerTicks : 0,
+        audio: ct ? ct.audio : 0,
+        ipc: ct ? ct.ipc : 0,
+        lastPauseAckMs: info && typeof info.lastPauseAckMs === "number" ? info.lastPauseAckMs : null,
+        pauseTimedOut: !!(info && info.pauseTimedOut),
+        /* FIXOBS（R2 W3 回归 R4）：暂停窗口内已收未并的 Worker 尾账 ticks（诊断字段，不入 wakes 行） */
+        pauseTrailTicks: info && typeof info.pauseTrailTicks === "number" ? info.pauseTrailTicks : 0
+      };
+    }
+    var hzSlot = workerSlot(hInfo), rpSlot = workerSlot(rInfo);
+    var wakesRow = {
+      scheduled: wakes.scheduled,
+      fired: wakes.fired,
+      draw: wakes.draw,
+      layout: wakes.layout,
+      workerTicks: hzSlot.workerTicks + rpSlot.workerTicks,
+      audio: wakes.audio,
+      ipc: wakes.ipc
+    };
     var out = {
       id: "obsidian",
       themeId: "obsidian",
@@ -982,10 +1112,14 @@ function zuObsidianCreateInstance(boot) {
       preview: semanticPreviewActive(),
       previewState: semanticPreviewActive() ? previewName : null,
       horizon: hInfo,
-      ripple: rippleCtrl ? rippleCtrl.info() : null,
+      ripple: rInfo,
       rim: rimCtrl ? rimCtrl.info() : null,
       resources: res.all(),
-      unknownMessages: unknownMessages
+      unknownMessages: unknownMessages,
+      /* R2（IF-R2.0 §4a）：唤醒计量行（隐藏硬停状态经 wakesWorkers 槽的 ack/超时字段观察；
+       * 行有界契约 ≤32 键，不另加状态键） */
+      wakes: wakesRow,
+      wakesWorkers: { horizonWorker: hzSlot, rippleWorker: rpSlot }
     };
     if (lastEvent) out.lastEvent = { kind: lastEvent.kind, seq: lastEvent.seq, t: lastEvent.t };
     return out;

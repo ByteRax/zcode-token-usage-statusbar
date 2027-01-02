@@ -87,6 +87,17 @@ function sessionHarness(opts) {
   return { ctx, client, world, stats: statistics, session, raw, envStub };
 }
 
+/* IF-R2.0 §4b（A05，接口加法）：status() 新增 wakes／paused——全量 deepEqual 前摘除新键单独验形，
+ * 其余键与旧契约形状逐一比对（不放松任何旧断言）。 */
+function assertStatusShape(st, expected, message) {
+  assert.equal(st.paused, false, message ? message + "：paused=false" : "paused=false");
+  assert.ok(st.wakes, message ? message + "：wakes 在" : "wakes 在");
+  for (const k of ["scheduled", "fired", "ipc"]) assert.equal(typeof st.wakes[k], "number", message ? message + "：wakes." + k + " 是数" : "wakes." + k + " 是数");
+  for (const k of ["draw", "layout", "workerTicks", "audio"]) assert.equal(st.wakes[k], 0, message ? message + "：wakes." + k + "===0" : "wakes." + k + "===0");
+  const { wakes, paused, ...rest } = st;
+  assert.deepEqual(rest, expected, message);
+}
+
 function mountReplies(client, world) {
   /* 对所有未应答的 theme-load 请求回一份合法载入回执；返回对应 instance/nonce。 */
   const out = [];
@@ -104,7 +115,7 @@ test("native snapshot keeps the page untouched: no requests, no layers, no slot"
   const h = sessionHarness();
   assert.deepEqual(h.client.requests.filter((r) => r.action !== "theme-stats-get"), []);
   assert.equal(h.world.document.body.children.length, 0);
-  assert.deepEqual(h.session.status(), { themeId: "builtin.native", themeIds: [], lockDigest: null, state: "idle", instances: [], lastFault: null, lastFaults: {} });
+  assertStatusShape(h.session.status(), { themeId: "builtin.native", themeIds: [], lockDigest: null, state: "idle", instances: [], lastFault: null, lastFaults: {} });
 });
 
 test("live load: theme-load carries lang and tokens, hidden layer mounts and reveals on first frame", () => {
@@ -905,7 +916,7 @@ test("Theme Engine 3.1：晚到的失败载入回执——快照已换走时不�
   const load = h.client.requests.find((r) => r.action === "theme-load");   // snowtale 的实载在途
   h.client.publish(docV2({ revision: 2, activeThemeId: "builtin.native" }));   // 用户切到默认
   load.done({ ok: false, error: "exec_timeout" });                          // 这时它才失败
-  assert.deepEqual(h.session.status(), { themeId: "builtin.native", themeIds: [], lockDigest: null, state: "idle", instances: [], lastFault: null, lastFaults: {} }, "不记 fault");
+  assertStatusShape(h.session.status(), { themeId: "builtin.native", themeIds: [], lockDigest: null, state: "idle", instances: [], lastFault: null, lastFaults: {} }, "不记 fault");
   /* 对照：快照没换走时照常记 fault（回到默认后的下一份快照清掉） */
   const h2 = sessionHarness({ doc: docV2({ revision: 1, activeThemeId: "snowtale", lock: { themeId: "snowtale", version: "1.0.0", digest: "d1" } }) });
   h2.client.requests.find((r) => r.action === "theme-load").done({ ok: false, error: "exec_timeout" });
@@ -948,7 +959,7 @@ test("Theme Engine 3.1：主题已切走后到达的带实例失败回执——�
   load.done({ ok: false, error: "not_installed", instance: "aaaa0000aaaa0000aaaa0000aaaa0000", nonce: "bbbb1110bbbb1110bbbb1110bbbb1110" });
   const toIt = h.world.posted.filter((m) => m.instance === "aaaa0000aaaa0000aaaa0000aaaa0000");
   assert.deepEqual(JSON.parse(JSON.stringify(toIt.map((m) => m.type))), ["dispose"], "孤儿实例仍被销毁");
-  assert.deepEqual(h.session.status(), { themeId: "builtin.native", themeIds: [], lockDigest: null, state: "idle", instances: [], lastFault: null, lastFaults: {} }, "已切走的主题不挂 fault");
+  assertStatusShape(h.session.status(), { themeId: "builtin.native", themeIds: [], lockDigest: null, state: "idle", instances: [], lastFault: null, lastFaults: {} }, "已切走的主题不挂 fault");
 });
 
 /* Theme Engine 3.1 R2（T55，渲染端会话侧）：连续切换 100 次。主进程侧的 100 次在 tests/theme-engine-31-r2.test.cjs；

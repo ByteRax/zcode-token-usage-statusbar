@@ -45,7 +45,7 @@ for (const kind of ['C', 'D']) {
       await trio.mountLiveInOrder(IDS, { settings: cfg.settings });
       await trio.pump();
       await trio.waitAllReady();
-      trio.advance(5000); await trio.pump();
+      await trio.advance(5000); await trio.pump();   /* R2 时钟纪律：advance 严格 await（唯一推时入口，禁止并发拨钟） */
       const st = trio.status();
       assert.equal(st.instances.length, 3, '三实例在跑');
       assert.ok(st.instances.every((r) => r.state === 'ready'), '全部 ready：' + JSON.stringify(st.instances.map((r) => [r.themeId, r.state])));

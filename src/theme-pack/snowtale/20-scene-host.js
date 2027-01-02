@@ -14,7 +14,7 @@ function zuThemeCreatePackInstance(boot) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("invalid boot version");
   var contract = zuSnowSettingsContract();
   var disposed = false, phase = "ready", firstFrameSent = false, unknownMessages = 0;
-  var session = null, ui = null, generation = 0, mode = null, trial = false;
+  var session = null, ui = null, uiSlot = null, lastUi = null, generation = 0, mode = null, trial = false;
   var releaseObserver = null;
   /* SnowFX 4.1 离散事件账：seq 取收到的最大单调安全整数，旧代际／重复／乱序／畸形各记一桶（有界计数）。 */
   var EVENT_KINDS = ["success", "error", "retry", "inputPulse", "submitPulse"];
@@ -26,6 +26,13 @@ function zuThemeCreatePackInstance(boot) {
   var linkBus = typeof zuSnowLinkBus === "function" ? zuSnowLinkBus() : null;
   var frostAttrObserver = null;
   var res = zuThemeResCounter();
+  /* IF-R2.0 §4a：按实例实计的唤醒计数（自激活起累计；采集器对区间两端取差）。字段与 wakes.py
+   * 六生产者的事件单位一致：scheduled＝rAF 登记、fired＝rAF 回调实际执行、draw＝实际绘制、
+   * layout＝强制布局读写（全量宿主重读）、workerTicks＝Worker 帧节拍（本包无 Worker，恒 0＝真值）、
+   * audio＝音频启动、ipc＝主题自发 postMessage 出站尝试次数（含失败；三包统一口径，R2 A10 审计 F3）。增量点在各真实发生地（06/07/11/12/42），
+   * 不用资源页单例冒充场景计数；drawBackends 按渲染后端分账（Canvas2D／GPU 各自的真实帧数）。 */
+  var wakes = { scheduled: 0, fired: 0, draw: 0, layout: 0, workerTicks: 0, audio: 0, ipc: 0 };
+  var wakesBackends = { canvas: 0, webgl: 0 };
 
   function nowMs() {
     try { return typeof performance === "object" && performance && typeof performance.now === "function" ? performance.now() : Date.now(); }
@@ -33,6 +40,7 @@ function zuThemeCreatePackInstance(boot) {
   }
   function send(type, payload) {
     if (disposed || typeof post !== "function") return;
+    wakes.ipc++;
     var message = { __raxTheme: nonce, dir: "pkg", instance: instanceId, type: type };
     if (payload) Object.keys(payload).forEach(function (key) { message[key] = payload[key]; });
     try { post(message); } catch (e) { /* a dead bridge must not break the instance */ }
@@ -92,7 +100,7 @@ function zuThemeCreatePackInstance(boot) {
     }
     sendStatus("mounting");
     session = zuThemeConnectDocument({ document: document, window: window, generation: generation,
-      post: send, layer: layer, settings: msg.settings, runtime: msg.runtime, res: res,
+      post: send, layer: layer, settings: msg.settings, runtime: msg.runtime, res: res, wakes: wakes, wakesBackends: wakesBackends,
       env: msg.env && typeof msg.env === "object" ? msg.env : null,
       inTrial: function () { return trial; }, onFirstFrame: onFirstFrame });
     if (!session) { sendFault("init_failed", "session unavailable"); return true; }
@@ -211,20 +219,42 @@ function zuThemeCreatePackInstance(boot) {
     }
     return true;
   }
+  function createUi(slot) {
+    return zuThemeCreateSettingsUi({ slot: slot, post: send, contract: contract,
+      statsClear: function () { send("statsClear", {}); },
+      status: function () { try { return session ? session.status() : null; } catch (e) { return null; } },
+      onFormLost: healUi });
+  }
   function onUi(msg) {
     if (msg.open === false) {
       if (ui) { try { ui.close(); } catch (e) { } ui = null; }
+      uiSlot = null; lastUi = null;
       return true;
     }
     var slot = byRef(msg.slot, "data-zu-theme-slot");
     if (!slot) return true;
-    if (!ui) {
-      ui = zuThemeCreateSettingsUi({ slot: slot, post: send, contract: contract,
-        statsClear: function () { send("statsClear", {}); },
-        status: function () { try { return session ? session.status() : null; } catch (e) { return null; } } });
-    }
+    /* docs/theme-packages.md §8.3：onUi 检测 slot 节点变化防止绑定旧节点——Core 每次开弹框都建新槽
+     * 元素（同名 data-zu-theme-slot 属性易主），旧界面仍绑着离树旧槽时再画字段用户永远看不见
+     * （W3 候选缺陷 sfo-06：隐藏/恢复循环后 fields=0；frostrink/obsidian 均有此重绑，snowtale 漏了）。 */
+    if (ui && uiSlot !== slot) { try { ui.close(); } catch (e) { } ui = null; uiSlot = null; }
+    lastUi = { settings: msg.settings, runtime: msg.runtime, stats: msg.stats };
+    if (!ui) { uiSlot = slot; ui = createUi(slot); }
     ui.open({ settings: msg.settings, runtime: msg.runtime, stats: msg.stats });
     return true;
+  }
+  /* W3 包侧自愈：弹框仍开着（Core 恢复不重发 ui）而表单丢了——按最近一次 ui 载荷受控重建一次。
+   * 槽节点还在（只是子树被清）时原地重绘、保留用户草稿；整槽被换时按实例属性重解析换绑当前节点。
+   * 属性不在树上（无锚）不动，等 Core 的下一帧 ui。事件驱动（可见性边沿＋slot 观察器，见
+   * 21-settings-ui），无轮询、隐藏期零 DOM 工作。 */
+  function healUi() {
+    if (disposed || !lastUi) return;
+    var fresh = null;
+    try { fresh = byRef(instanceId, "data-zu-theme-slot"); } catch (e) { fresh = null; }
+    if (!fresh) return;
+    if (ui && uiSlot === fresh) { try { if (ui.repaint() === true) return; } catch (e) { } }
+    if (ui && uiSlot !== fresh) { try { ui.close(); } catch (e) { } ui = null; uiSlot = null; }
+    if (!ui) { uiSlot = fresh; ui = createUi(fresh); }
+    try { ui.open({ settings: lastUi.settings, runtime: lastUi.runtime, stats: lastUi.stats }); } catch (e) { }
   }
   function handle(data) {
     if (disposed || !data || typeof data !== "object" || Array.isArray(data)) return false;
@@ -270,6 +300,7 @@ function zuThemeCreatePackInstance(boot) {
     if (frostAttrObserver) { try { frostAttrObserver.disconnect(); } catch (e) { } frostAttrObserver = null; }
     if (releaseObserver) { releaseObserver.disconnect(); releaseObserver = null; }
     if (ui) { try { ui.close(); } catch (e) { } ui = null; }
+    uiSlot = null; lastUi = null;
     if (session) { try { session.dispose(); } catch (e) { } session = null; }
     try {
       window.removeEventListener("message", onMessage);
@@ -352,7 +383,11 @@ function zuThemeCreatePackInstance(boot) {
           policyLevel: link ? link.policyLevel : 0, policyReason: link ? link.policyReason : null,
           rinkPhase: link ? link.rinkPhase : "waiting",
           weatherScene: link ? link.weatherScene : "legacy",
-          linkDrops: { stale: linkDrops.stale, seq: linkDrops.seq, shape: linkDrops.shape } };
+          linkDrops: { stale: linkDrops.stale, seq: linkDrops.seq, shape: linkDrops.shape },
+          /* IF-R2.0 §4a：唤醒实计（累计整数，现算快照；调用方拿副本，改不动内部账）。 */
+          wakes: { scheduled: wakes.scheduled, fired: wakes.fired, draw: wakes.draw, layout: wakes.layout,
+            workerTicks: wakes.workerTicks, audio: wakes.audio, ipc: wakes.ipc },
+          drawBackends: { canvas: wakesBackends.canvas, webgl: wakesBackends.webgl } };
       };
     diag.__zuInstance = instanceId;
     /* 登记表按实例 id 键（IF-v1 §3.1）；不存在则建为无原型对象，已有别人的键一律不动。

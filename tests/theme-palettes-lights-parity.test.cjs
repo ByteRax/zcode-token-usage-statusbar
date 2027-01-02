@@ -1,6 +1,6 @@
 "use strict";
-/* 扩展集成钉（W4-A09）：Obsidian 十配色／十光效 ↔ RaxBox catalog.json 对账（06-ART「十款配色／
- * 十种光效」；08-VERIFY 扩展验证）。
+/* 扩展集成钉（W4-A09；theme-r2 W1 A08 改造）：Obsidian 十配色／十光效 ↔ RaxBox catalog.json 对账
+ * （06-ART「十款配色／十种光效」；08-VERIFY 扩展验证）。
  * - 配色三面对账：catalog.palettes（id／name／base／accent）↔ 15-palette-gen 的
  *   ZU_OBSIDIAN_PALETTE_BASES（基色逐字节＝设计侧锚）↔ obsidian.schema 的 palette2 枚举
  *   （IF-v2 §G 设置面，去 legacy 后的 id 序＝catalog 序）。hex 比较大小写不敏感（目录大写、
@@ -9,19 +9,20 @@
  *   里的 `m === "<id>"` 模式集（代码级：每种光效都有真实渲染分支，不是只有注释）。
  * - 行为面（动静切换／高刷／后端回退／X17 两两组合）在 theme-pack-obsidian-lights／-palettes 套件，
  *   本文件只钉「目录、schema 与实现不说三套话」。
- * catalog 路径：RAXBOX_CATALOG 可覆盖，缺省工作包绝对路径；不可达时条件 skip（注明条件）。 */
+ * 对账材料（tests/helpers/parity-fixture-load.cjs）：缺省解析仓库内固定锚
+ * tests/fixtures/theme-r2/catalog.json（path.join(__dirname, …)，与 cwd／HOME 无关，CI 不依赖
+ * 工作包存在）；RAXBOX_CATALOG 环境变量可显式覆盖以还原旧对账，但覆盖路径或锚坏、缺件、空、
+ * 重复、损坏一律失败——已删除个人 Downloads 回退与条件 skip（01-REVIEW「P1 可复现」）。
+ * 负向与可移植性钉见 theme-parity-fixtures.test.cjs；锚字节来源见 tests/fixtures/theme-r2/FIXTURE-README.md。 */
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const ROOT = path.resolve(__dirname, "..");
-const CATALOG_CANDIDATES = [process.env.RAXBOX_CATALOG, "/Users/hmey/Downloads/RaxBox/catalog.json"].filter(Boolean);
-const catalogPath = CATALOG_CANDIDATES.find((p) => fs.existsSync(p)) || null;
-const SKIP_MSG = "工作包 catalog.json 不可达（设 RAXBOX_CATALOG 或恢复 " +
-  CATALOG_CANDIDATES[CATALOG_CANDIDATES.length - 1] + "）——对账无从做起";
+const parity = require("./helpers/parity-fixture-load.cjs");
 
+const ROOT = path.resolve(__dirname, "..");
 const pack = require("./helpers/theme-pack-load.cjs");
 
 /* 15-palette-gen.js 的基色表（bare vm：该分片无 DOM 依赖，纯 var 声明＋纯函数）。 */
@@ -37,8 +38,8 @@ function loadPaletteBases() {
 const HEX_OK = (s) => typeof s === "string" && /^#[0-9a-fA-F]{6}$/.test(s);
 const normHex = (s) => String(s).toLowerCase();
 
-test("十配色三面对账：catalog.palettes ↔ ZU_OBSIDIAN_PALETTE_BASES ↔ palette2 枚举（id 序／名／base／accent）", { skip: catalogPath ? false : SKIP_MSG }, () => {
-  const catalog = load();
+test("十配色三面对账：catalog.palettes ↔ ZU_OBSIDIAN_PALETTE_BASES ↔ palette2 枚举（id 序／名／base／accent）", () => {
+  const catalog = parity.loadCatalog();
   const bases = loadPaletteBases();
   const spec = pack.packSettingsSpecOf("obsidian");
   const enumIds = spec.fields.palette2.values.filter((v) => v !== "legacy");
@@ -60,8 +61,8 @@ test("十配色三面对账：catalog.palettes ↔ ZU_OBSIDIAN_PALETTE_BASES ↔
   for (const id of Object.keys(bases)) assert.ok(catIds.includes(id), "palette-gen 无 catalog 外 id：" + id);
 });
 
-test("十光效两面对账：catalog.lights ↔ lightFx 枚举 ↔ 14-light-fx draw() 分派的 m=== 模式集", { skip: catalogPath ? false : SKIP_MSG }, () => {
-  const catalog = load();
+test("十光效两面对账：catalog.lights ↔ lightFx 枚举 ↔ 14-light-fx draw() 分派的 m=== 模式集", () => {
+  const catalog = parity.loadCatalog();
   const spec = pack.packSettingsSpecOf("obsidian");
   const enumIds = spec.fields.lightFx.values.filter((v) => v !== "legacy");
   const catIds = catalog.lights.map((l) => l.id);
@@ -73,5 +74,3 @@ test("十光效两面对账：catalog.lights ↔ lightFx 枚举 ↔ 14-light-fx 
   const drawn = [...new Set([...fxSource.matchAll(/(^|[^a-zA-Z0-9_])m === "([a-z]+)"/g)].map((m) => m[2]))];
   assert.deepEqual(drawn.sort(), [...catIds].sort(), "draw() 分派的模式集＝catalog 光效集（每个 id 都有渲染分支、无编外分支）");
 });
-
-function load() { return JSON.parse(fs.readFileSync(catalogPath, "utf8")); }

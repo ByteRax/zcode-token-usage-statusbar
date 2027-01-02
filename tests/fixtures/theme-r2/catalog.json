@@ -1,0 +1,326 @@
+{
+  "weather": [
+    {
+      "id": "first",
+      "name": "初雪",
+      "flakes": 60,
+      "wind": 0.05,
+      "note": "零星晶粒与轻接触"
+    },
+    {
+      "id": "light",
+      "name": "小雪",
+      "flakes": 220,
+      "wind": 0.18,
+      "note": "连续柔和飘落"
+    },
+    {
+      "id": "heavy",
+      "name": "大雪",
+      "flakes": 650,
+      "wind": 0.42,
+      "note": "积雪加快且不遮字"
+    },
+    {
+      "id": "storm",
+      "name": "暴风雪",
+      "flakes": 950,
+      "wind": 0.9,
+      "note": "横风和局部薄雾，允许平滑反向"
+    },
+    {
+      "id": "clear",
+      "name": "雪后初晴",
+      "flakes": 0,
+      "wind": 0.04,
+      "note": "停雪后晶闪与消融"
+    },
+    {
+      "id": "aurora",
+      "name": "极光之夜",
+      "flakes": 150,
+      "wind": -0.16,
+      "note": "缓慢极光和星点"
+    },
+    {
+      "id": "holiday",
+      "name": "圣诞夜",
+      "flakes": 310,
+      "wind": 0.22,
+      "note": "灯串呼吸、雪橇、礼物响应同一节拍"
+    },
+    {
+      "id": "natural",
+      "name": "自然天气",
+      "flakes": "auto",
+      "wind": "auto",
+      "note": "相邻态平滑轮换，暂停后续播"
+    }
+  ],
+  "buddies": [
+    {
+      "id": "penguin",
+      "name": "企鹅",
+      "story": "发现球→滑行推球→滑倒翻身→向冰场交接",
+      "abort": "无球滑行，低温靠火，疲劳睡觉"
+    },
+    {
+      "id": "puppy",
+      "name": "小狗",
+      "story": "发现小雪球→追逐嗅闻→叼回出发区域→摇尾",
+      "abort": "目标消失停下嗅闻"
+    },
+    {
+      "id": "reindeer",
+      "name": "麋鹿",
+      "story": "接近装饰树→低头触枝→抖落雪→小跳退开",
+      "abort": "无树踏雪跨沟"
+    },
+    {
+      "id": "gingerbread",
+      "name": "姜饼人",
+      "story": "寻找软雪→滚小球→堆雪人→庆祝",
+      "abort": "雪人达上限挥手离开"
+    },
+    {
+      "id": "polarBear",
+      "name": "北极熊",
+      "story": "风雪增强→寻找背风处或篝火→搓掌取暖→伸懒腰",
+      "abort": "无火蜷缩避风"
+    },
+    {
+      "id": "elf",
+      "name": "小精灵",
+      "story": "认领礼物→搬运至树旁→放下点灯→退场",
+      "abort": "无树在原平台整理，禁止重复领取"
+    }
+  ],
+  "scenes": [
+    {
+      "id": "hockey",
+      "name": "冰球",
+      "seconds": 28,
+      "fps": 60,
+      "story": "传球→射门→扑救或进球→庆祝→平局加时",
+      "proof": "每球只记一次，比分与守门结果一致"
+    },
+    {
+      "id": "fishing",
+      "name": "冰钓",
+      "seconds": 34,
+      "fps": 20,
+      "story": "浮漂轻抖→下沉提竿→普通鱼、稀有鱼或旧鞋→收线",
+      "proof": "固定种子覆盖三种掉落，线尾随鱼钩"
+    },
+    {
+      "id": "kite",
+      "name": "放风筝",
+      "seconds": 30,
+      "fps": 24,
+      "story": "起飞→风向变化→缠绕解线或断线追逐→回收",
+      "proof": "绳长有界且无残留"
+    },
+    {
+      "id": "skating",
+      "name": "花样滑冰",
+      "seconds": 30,
+      "fps": 30,
+      "story": "双人交叉→旋转起跳→落冰→谢幕",
+      "proof": "离冰不留轨迹，冰痕衰减"
+    },
+    {
+      "id": "curling",
+      "name": "冰壶",
+      "seconds": 32,
+      "fps": 30,
+      "story": "投壶→刷冰→碰撞减速→近心计分换手",
+      "proof": "静止后才结算且不重叠"
+    },
+    {
+      "id": "penguins",
+      "name": "企鹅",
+      "seconds": 28,
+      "fps": 30,
+      "story": "列队→追逐→滑倒连锁→跳水返回",
+      "proof": "水花回收且人数守恒"
+    },
+    {
+      "id": "delivery",
+      "name": "企鹅快递",
+      "seconds": 28,
+      "fps": 30,
+      "story": "仓库取代码包→避开冰洞→滑倒捡起→交付盖章",
+      "proof": "包裹单一所有者，错过重试"
+    },
+    {
+      "id": "racing",
+      "name": "冰上赛车",
+      "seconds": 36,
+      "fps": 60,
+      "story": "三辆原创小车发车→椭圆弯道漂移→超车→冲线领奖",
+      "proof": "依检查点顺序计圈，侧滑可回正"
+    },
+    {
+      "id": "snowfight",
+      "name": "雪人大战",
+      "seconds": 32,
+      "fps": 30,
+      "story": "两队筑掩体→抛物线投球→碎雪命中→补给握手",
+      "proof": "同次投掷只记一次，回合清场"
+    },
+    {
+      "id": "train",
+      "name": "极地列车",
+      "seconds": 34,
+      "fps": 24,
+      "story": "进站→载客装礼物→沿冰面边缘行驶→停车卸货",
+      "proof": "弧长采样保持车厢间距和到站顺序"
+    },
+    {
+      "id": "repair",
+      "name": "冰面施工",
+      "seconds": 30,
+      "fps": 24,
+      "story": "工人发现裂缝→放路锥→铺冰抛光→撤场",
+      "proof": "裂口局部缩小，禁止修改真实输入框"
+    },
+    {
+      "id": "camp",
+      "name": "极光露营",
+      "seconds": 36,
+      "fps": 20,
+      "story": "搭帐篷→生篝火→热汽与极光→收营",
+      "proof": "风向影响烟迹，粒子不累积"
+    },
+    {
+      "id": "bearfish",
+      "name": "北极熊捕鱼",
+      "seconds": 32,
+      "fps": 24,
+      "story": "趴伏观察水下鱼影→伸爪扑空→再扑命中→分享",
+      "proof": "不用鱼竿，只有爪与鱼影重叠才能捕获"
+    },
+    {
+      "id": "blocks",
+      "name": "程序员搬砖",
+      "seconds": 30,
+      "fps": 24,
+      "story": "像素工人接力搬抽象代码块→搭桥→试走→拆桥",
+      "proof": "方块有支撑且不读取真实代码"
+    }
+  ],
+  "palettes": [
+    {
+      "id": "obsidian21",
+      "name": "深邃黑紫",
+      "base": "#111216",
+      "accent": "#8B5CF6"
+    },
+    {
+      "id": "arctic",
+      "name": "极地冰蓝",
+      "base": "#EAF4FF",
+      "accent": "#60A5FA"
+    },
+    {
+      "id": "aurora",
+      "name": "极光青绿",
+      "base": "#071D24",
+      "accent": "#34D399"
+    },
+    {
+      "id": "sakura",
+      "name": "樱花浅粉",
+      "base": "#FFF1F5",
+      "accent": "#F472B6"
+    },
+    {
+      "id": "sunset",
+      "name": "落日暖橙",
+      "base": "#251822",
+      "accent": "#FB923C"
+    },
+    {
+      "id": "graphite",
+      "name": "石墨灰",
+      "base": "#202124",
+      "accent": "#A1A1AA"
+    },
+    {
+      "id": "cyberpunk",
+      "name": "霓虹赛博",
+      "base": "#100A20",
+      "accent": "#22D3EE"
+    },
+    {
+      "id": "paper",
+      "name": "暖白纸张",
+      "base": "#F7F5EF",
+      "accent": "#927B61"
+    },
+    {
+      "id": "forest",
+      "name": "森林深绿",
+      "base": "#10231E",
+      "accent": "#86EFAC"
+    },
+    {
+      "id": "midnight",
+      "name": "午夜深蓝",
+      "base": "#0B1020",
+      "accent": "#818CF8"
+    }
+  ],
+  "lights": [
+    {
+      "id": "rainbow",
+      "name": "彩虹流光",
+      "proof": "按边框弧长连续绕行，接缝无闪烁"
+    },
+    {
+      "id": "aurora",
+      "name": "极光渐变",
+      "proof": "两条低频色带相位错开"
+    },
+    {
+      "id": "breath",
+      "name": "单色呼吸",
+      "proof": "固定色相平滑调亮度"
+    },
+    {
+      "id": "duet",
+      "name": "双向追光",
+      "proof": "两束反向运动相遇亮度钳制"
+    },
+    {
+      "id": "pointer",
+      "name": "鼠标跟随",
+      "proof": "投影至最近边缘，离开缓退"
+    },
+    {
+      "id": "spark",
+      "name": "边缘粒子",
+      "proof": "切向运动，粒子池限额且不越入文字"
+    },
+    {
+      "id": "glass",
+      "name": "液态玻璃折射",
+      "proof": "边缘法线高光模拟折射，不采集宿主像素"
+    },
+    {
+      "id": "progress",
+      "name": "能量进度环",
+      "proof": "只用可靠进度，无数据时不定长光段"
+    },
+    {
+      "id": "halo",
+      "name": "柔和静态光晕",
+      "proof": "稳定后重绘为零"
+    },
+    {
+      "id": "solid",
+      "name": "静态纯色边框",
+      "proof": "单色无阴影无动画"
+    }
+  ]
+}

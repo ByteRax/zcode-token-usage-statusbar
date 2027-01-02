@@ -3,8 +3,9 @@
  * 只有用户可信手势后才创建；关闭／销毁即停掉所有正在响的音（含进场琶音与风声循环源）。
  * 总线全部合成：一份 1 秒白噪声 AudioBuffer 在首次用到时生成一次（不下载、不解码；AudioBuffer 不绑上下文，
  * 静音重建后沿用）；全总线节点总数上限 24，超限安静降级（不排队）；每个一次性声部并发 1 且带冷却。 */
-function zuSnowCreateBell(win, allowed, res) {
+function zuSnowCreateBell(win, allowed, res, wakes) {
   var context = null, tone = null, gain = null, closed = false, voices = 0;
+  function audioStart() { if (wakes) wakes.audio++; }   /* IF-R2.0 §4a：音频启动实计 */
   var chorus = [];   /* 进场琶音等一次性的「振荡器＋增益」对：自然结束时自摘；静音／销毁时整批停掉 */
   var VOICE_MAX = 16, NODE_MAX = 24, nodes = 0;   /* 同时在响的振荡器上限 / 全总线节点上限 */
   var noise = null;   /* 1s 白噪声 AudioBuffer：所有噪声声源共用 */
@@ -50,6 +51,16 @@ function zuSnowCreateBell(win, allowed, res) {
       if (res) res.add("audioContexts", -1);
     }
   }
+  /* R2 零自唤醒（03-ZERO-WAKE §1「撤销……音频」）：隐藏即停——停掉常驻风声与在响声部，但**保留
+   * 上下文**（关了恢复要新的用户手势，违背「保留恢复必需的资源」）。恢复不续期：风声只在下一帧
+   * onWind 风强 >0.02 时重建，一次性声部不补播。 */
+  function pause() {
+    windStop();
+    fx.splice(0).forEach(function (entry) { try { entry.stop(); } catch (error) { } });
+    silence(); silenceVoices(); voices = 0;
+    live = { snowball: 0, gift: 0, plow: 0 };
+    return true;
+  }
   function ring() {
     if (closed || !context || context.state !== "running" || !allowed() || !nodeRoom(2)) return false;
     try {
@@ -65,7 +76,7 @@ function zuSnowCreateBell(win, allowed, res) {
       voices++; nodes += 2;
       var playing = tone;
       tone.onended = function () { if (playing === tone) silence(); };
-      tone.start(now); tone.stop(now + 0.25); return true;
+      tone.start(now); tone.stop(now + 0.25); audioStart(); return true;
     } catch (error) { silence(); voices = Math.max(0, voices - 1); releaseNodes(2); return false; }
   }
   /* SnowTale Jingle.playSantaArrival (Audio.swift:64-114): a 2.4s celesta arpeggio
@@ -92,6 +103,7 @@ function zuSnowCreateBell(win, allowed, res) {
           try { osc.disconnect(); g.disconnect(); } catch (e) { } };
         osc.start(start); osc.stop(start + dur + 0.02);
       });
+      audioStart();
       return true;
     } catch (error) { return false; }
   }
@@ -133,10 +145,12 @@ function zuSnowCreateBell(win, allowed, res) {
       return true;
     } catch (error) { windStop(); return false; }
   }
-  /* F14：风声循环源（带通噪声），增益随风场 0..1 连续变化；level ≤0.02 停源。 */
+  /* F14：风声循环源（带通噪声），增益随风场 0..1 连续变化；level ≤0.02 停源。
+   * R2 零自唤醒：门不过（隐藏／失租／上下文不在）时连已在响的循环源一起停——allowed() 只能挡
+   * 新的调度，挡不住已经 start() 的循环源，隐藏后它会在音频线程一直响到底。 */
   function setWind(level) {
     windLevel = Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
-    if (closed || !context || context.state !== "running" || !allowed()) return false;
+    if (closed || !context || context.state !== "running" || !allowed()) { windStop(); return false; }
     if (windLevel <= 0.02) { windStop(); return true; }
     if (wind) { windApply(); return true; }
     return windStart();
@@ -229,7 +243,7 @@ function zuSnowCreateBell(win, allowed, res) {
     var now = context.currentTime, started = false;
     try { started = name === "snowball" ? playSnowball(now) : name === "gift" ? playGift(now) : playPlow(now); }
     catch (error) { live[name] = 0; releaseNodes(effect.nodes); started = false; }
-    if (started) lastPlayed[name] = now;
+    if (started) { lastPlayed[name] = now; audioStart(); }
     return started;
   }
   async function enable(event) {
@@ -241,10 +255,11 @@ function zuSnowCreateBell(win, allowed, res) {
       if (created.state !== "running") await created.resume();
       if (closed || context !== created) return false;
       if (ring()) return true;
+      audioStart();   /* 上下文已建立但静默降级：音频启动（上下文创建）已发生，照实计一笔 */
     } catch (error) { }
     if (context === created) mute();
     return false;
   }
-  return { enable: enable, ring: ring, ringSanta: ringSanta, mute: mute, play: play, setWind: setWind, windInput: windInput,
+  return { enable: enable, ring: ring, ringSanta: ringSanta, mute: mute, pause: pause, play: play, setWind: setWind, windInput: windInput,
     dispose: function () { closed = true; mute(); } };
 }

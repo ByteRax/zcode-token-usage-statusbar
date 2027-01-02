@@ -14,6 +14,10 @@ function zuObsidianHorizonWorkerMain() {
   var state = { str: 0.72, reach: 0.58, dark: true, speed: 1, colA: [0.4, 0.6, 0.96], colB: [0.65, 0.54, 0.98], colC: [0.96, 0.66, 0.46], isHome: true, ambient: 0.75 };
   var ptrX = 0.5, ptrY = 0.92, ptrTX = 0.5, ptrTY = 0.92, ptrS = 0, ptrTS = 0;
   var pulseX = 0.5, pulseAmp = 0;
+  /* R2（IF-R2.0 §4a）：Worker 侧实计——scheduled＝本 Worker 的 rAF/唤醒定时器登记、fired＝回调实跑、
+   * draw＝实际绘制、ticks＝帧节拍、ipc＝自发 postMessage；随 stats 上报宿主合并（按 Worker 实例累计）。 */
+  var ctS = 0, ctF = 0, ctD = 0, ctT = 0, ctI = 0;
+  function post(msg) { ctI++; self.postMessage(msg); }
 
   function now() {
     return typeof performance === "object" && performance && typeof performance.now === "function"
@@ -29,8 +33,9 @@ function zuObsidianHorizonWorkerMain() {
     var t = now();
     if (!force && t - lastReportMs < 480) return;
     lastReportMs = t;
-    /* W2：t＝Worker 累计相位随 stats 下发——主线程回退时采纳同一相位，回退／暂停／恢复不跳变 */
-    self.postMessage({ type: "stats", frames: frames, t: timeSec });
+    /* W2：t＝Worker 累计相位随 stats 下发——主线程回退时采纳同一相位，回退／暂停／恢复不跳变；
+     * R2：ct 随 stats 上报宿主（wakesWorkers 合并） */
+    post({ type: "stats", frames: frames, t: timeSec, ct: { scheduled: ctS, fired: ctF, draw: ctD, ticks: ctT } });
   }
   function drawFrame(dt) {
     if (disposed || !gl || !prog || !canvas || width <= 0 || height <= 0) return;
@@ -59,6 +64,7 @@ function zuObsidianHorizonWorkerMain() {
     if (uniforms.uPulse) gl.uniform2f(uniforms.uPulse, pulseX, pulseAmp);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     frames++;
+    ctD++;
     report(false);
   }
   function stopLoop() {
@@ -73,8 +79,10 @@ function zuObsidianHorizonWorkerMain() {
   function scheduleTick() {
     if (disposed || rafId !== null || wakeTimer !== null || !enabled || paused || state.ambient <= 0.005 || !gl) return;
     if (slowBreath && typeof setTimeout === "function") {
+      ctS++;
       wakeTimer = setTimeout(function () {
         wakeTimer = null;
+        ctF++; ctT++;
         if (disposed || !enabled || paused || state.ambient <= 0.005) { clearGL(); return; }
         var t = now();
         var elapsed = Math.max(100, t - lastDrawMs);
@@ -88,6 +96,7 @@ function zuObsidianHorizonWorkerMain() {
     lastDrawMs = now();
     function tick(ts) {
       rafId = null;
+      ctF++; ctT++;
       if (disposed || !enabled || paused || state.ambient <= 0.005) { clearGL(); return; }
       var t = typeof ts === "number" ? ts : now();
       var minMs = pulseAmp > 0.05 ? 0 : (state.speed > 1.2 ? 32 : 40);
@@ -96,8 +105,10 @@ function zuObsidianHorizonWorkerMain() {
         lastDrawMs = t;
         drawFrame(Math.min(0.08, Math.max(0.004, elapsed / 1000)));
       }
+      ctS++;
       rafId = requestAnimationFrame(tick);
     }
+    ctS++; /* 当前这次登记 */
     rafId = requestAnimationFrame(tick);
   }
   function initGL() {
@@ -132,7 +143,7 @@ function zuObsidianHorizonWorkerMain() {
       width = m.width || 0; height = m.height || 0; dpr = m.dpr || 1;
       if (m.state) state = m.state;
       var ok = initGL();
-      self.postMessage({ type: "ready", ok: ok });
+      post({ type: "ready", ok: ok });
       if (ok && width > 0 && height > 0) {
         canvas.width = Math.max(1, Math.round(width * dpr));
         canvas.height = Math.max(1, Math.round(height * dpr));
@@ -162,6 +173,12 @@ function zuObsidianHorizonWorkerMain() {
       if (m.active && Number.isFinite(m.nx) && Number.isFinite(m.ny)) {
         ptrTX = Math.max(0, Math.min(1, m.nx)); ptrTY = Math.max(0, Math.min(1, m.ny)); ptrTS = 1;
       } else { ptrTS = 0; }
+    } else if (m.type === "pause") {
+      /* R2（IF-R2.0 §5）：隐藏硬停的验停协议——立即停循环＋清屏，同代际回 ack；宿主超时无 ack 即安全销毁 */
+      paused = true;
+      stopLoop();
+      clearGL();
+      post({ type: "ack", gen: typeof m.gen === "number" ? m.gen : -1 });
     } else if (m.type === "clear") {
       clearGL();
     } else if (m.type === "dispose") {
@@ -189,6 +206,15 @@ function zuObsidianCreateHorizonGlow(opts) {
   var ptrX = 0.5, ptrY = 0.92, ptrTargetX = 0.5, ptrTargetY = 0.92, ptrStr = 0, ptrTargetStr = 0;
   var pulseX = 0.5, pulseAmp = 0;
   var worker = null, workerUrl = null, workerReady = false, workerErrors = 0, workerFrames = 0, workerTimeSec = 0, lastPtrPostAt = 0;
+  /* R2（IF-R2.0 §5/§4a）：隐藏硬停验停账——pause 发出后等 ack（同代际），超时安全销毁、回前台重建；
+   * workerCt 合并 Worker 自报的 scheduled/fired/draw/ticks 累计（Worker 重建后按差值续加，不清零）。 */
+  var WORKER_ACK_TIMEOUT_MS = 400;
+  var hardStopState = null, rebuildPending = false;
+  var workerCt = { scheduled: 0, fired: 0, draw: 0, ticks: 0 }, workerCtRaw = null, workerIpc = 0;
+  /* FIXOBS（R2 W3 回归 R4）：暂停窗口内的 Worker 尾报（对 state/cfg 的强制 stats flush）携带的
+   * 只是 pause 前可见期残余 ticks——暂记于此、不推进 workerCt（隐藏稳态 workerTicks 严格 0）；
+   * 回前台后的下一份 stats 按原始差值一次并回（无损、单调），随后归零。 */
+  var pauseTrailTicks = 0;
   var onWake = typeof opts.onWake === "function" ? opts.onWake : function () { };
 
   var VS_SRC = [
@@ -344,6 +370,56 @@ function zuObsidianCreateHorizonGlow(opts) {
     if (workerUrl) { try { win.URL.revokeObjectURL(workerUrl); } catch (e) { } }
     worker = null; workerUrl = null; workerReady = false;
   }
+  function clearAckTimer() {
+    if (hardStopState && hardStopState.timer !== null) {
+      try { win.clearTimeout(hardStopState.timer); } catch (e) { }
+      hardStopState.timer = null;
+    }
+  }
+  function removeCanvasOnly() {
+    if (canvas && typeof canvas.remove === "function") canvas.remove();
+    canvas = null;
+  }
+  /* R2：隐藏硬停——Worker 路径发带代际的 pause 等验停（ack），超时 terminate＋摘画布、回前台重建；
+   * 主线程回退路径就地 pause＋清屏。调用方保证这是隐藏处理的第一批动作（先于 DOM／gate 扫描）。 */
+  function hardStop(gen) {
+    paused = true;
+    clearAckTimer();
+    if (mode === "worker-webgl2" && worker) {
+      hardStopState = { gen: gen, sentAt: nowMs(), timer: null, acked: false, ackMs: null, timedOut: false };
+      try { worker.postMessage({ type: "pause", gen: gen }); } catch (e) { }
+      if (typeof win.setTimeout === "function") {
+        hardStopState.timer = win.setTimeout(function () {
+          hardStopState.timer = null;
+          if (!hardStopState || hardStopState.acked || !worker) return;
+          hardStopState.timedOut = true;
+          workerErrors++;
+          rebuildPending = true;
+          disposeWorker();
+          removeCanvasOnly();
+        }, WORKER_ACK_TIMEOUT_MS);
+      }
+    } else {
+      hardStopState = { gen: gen, sentAt: nowMs(), timer: null, acked: true, ackMs: 0, timedOut: false };
+      rebuildPending = false;
+      clear();
+    }
+  }
+  function resumeFromHidden() {
+    paused = false;
+    clearAckTimer();
+    if (hardStopState && hardStopState.timedOut) rebuildPending = true;
+    if (rebuildPending && host) {
+      rebuildPending = false;
+      removeCanvasOnly();
+      canvas = createCanvasEl();
+      host.appendChild(canvas);
+      if (!tryInitWorker(canvas)) { if (!initGL(canvas)) mode = "2d"; }
+      if (width > 0 && height > 0) resize(width, height);
+    }
+    /* 过期语义光按到期时间回落——回前台不补过期成功光（IF-R2.0 §5） */
+    resolveSemanticOptics();
+  }
   function createCanvasEl() {
     var cv = doc.createElement("canvas");
     cv.className = "zu-obs-bg-canvas";
@@ -385,12 +461,39 @@ function zuObsidianCreateHorizonGlow(opts) {
       w.onmessage = function (ev) {
         var m = ev && ev.data;
         if (!m || worker !== w) return;
+        workerIpc++;
         if (m.type === "ready") {
           if (m.ok) workerReady = true;
           else { workerErrors++; fallbackFromWorker(); }
+        } else if (m.type === "ack") {
+          /* R2：验停回执——记录暂停至 ACK 毫秒数并撤超时定时器 */
+          if (hardStopState && !hardStopState.acked && m.gen === hardStopState.gen) {
+            hardStopState.acked = true;
+            hardStopState.ackMs = Math.max(0, Math.round(nowMs() - hardStopState.sentAt));
+            clearAckTimer();
+          }
         } else if (m.type === "stats") {
           workerFrames = m.frames || workerFrames;
           if (typeof m.t === "number" && isFinite(m.t)) workerTimeSec = m.t;
+          if (m.ct) {
+            if (paused) {
+              /* FIXOBS（R2 W3 回归 R4）：暂停窗口内的尾报只记不并——pause 前可见期残余 ticks 的
+               * 强制 flush 不得推进 workerCt（真机 collect 实例行 hideSnap→endSnap 口径下就是
+               * 这部分把隐藏稳态 workerTicks 顶成 +2）；差额暂记 pauseTrail，回前台后的下一份
+               * stats 按原始差值一次并回（workerCtRaw 保持 hide 边沿值，账目无损、单调）。 */
+              pauseTrailTicks = Math.max(0, (m.ct.ticks | 0) - (workerCtRaw ? workerCtRaw.ticks : 0));
+            } else {
+              /* 累计合并：Worker 重建后其计数从 0 重启，按差值续加（负差即重建，取全量） */
+              var raw = workerCtRaw || { scheduled: 0, fired: 0, draw: 0, ticks: 0 };
+              var dS = (m.ct.scheduled | 0) - raw.scheduled; if (dS < 0) dS = m.ct.scheduled | 0;
+              var dF = (m.ct.fired | 0) - raw.fired; if (dF < 0) dF = m.ct.fired | 0;
+              var dD = (m.ct.draw | 0) - raw.draw; if (dD < 0) dD = m.ct.draw | 0;
+              var dT = (m.ct.ticks | 0) - raw.ticks; if (dT < 0) dT = m.ct.ticks | 0;
+              workerCt.scheduled += dS; workerCt.fired += dF; workerCt.draw += dD; workerCt.ticks += dT;
+              workerCtRaw = { scheduled: m.ct.scheduled | 0, fired: m.ct.fired | 0, draw: m.ct.draw | 0, ticks: m.ct.ticks | 0 };
+              pauseTrailTicks = 0;
+            }
+          }
         }
       };
       w.onerror = function () { if (worker !== w) return; workerErrors++; fallbackFromWorker(); };
@@ -633,6 +736,9 @@ function zuObsidianCreateHorizonGlow(opts) {
   function needsFrame() { return enabled && !paused && ambient > 0.005; }
 
   function dispose() {
+    clearAckTimer();
+    hardStopState = null;
+    rebuildPending = false;
     if (mode === "worker-webgl2") disposeWorker();
     else { clear(); disposeGL(); }
     if (canvas && typeof canvas.remove === "function") canvas.remove();
@@ -650,6 +756,8 @@ function zuObsidianCreateHorizonGlow(opts) {
     configure: configure,
     isOffloaded: isOffloaded,
     needsFrame: needsFrame,
+    hardStop: hardStop,
+    resumeFromHidden: resumeFromHidden,
     dispose: dispose,
     info: function () {
       var off = isOffloaded();
@@ -664,7 +772,13 @@ function zuObsidianCreateHorizonGlow(opts) {
         height: height,
         frostTint: frostTint,
         pulse: { x: pulseX, amp: pulseAmp },
-        pointer: { x: ptrX, y: ptrY, s: ptrStr }
+        pointer: { x: ptrX, y: ptrY, s: ptrStr },
+        /* R2（IF-R2.0 §4a/§5）：Worker 槽计数与验停诊断（layout/audio 在 Worker 内不存在，恒 0） */
+        workerCt: { scheduled: workerCt.scheduled, fired: workerCt.fired, draw: workerCt.draw, layout: 0, workerTicks: workerCt.ticks, audio: 0, ipc: workerIpc },
+        pauseTrailTicks: pauseTrailTicks,
+        lastPauseAckMs: hardStopState && hardStopState.ackMs !== null ? hardStopState.ackMs : null,
+        pauseTimedOut: !!(hardStopState && hardStopState.timedOut),
+        hardStopGen: hardStopState ? hardStopState.gen : null
       };
     }
   };

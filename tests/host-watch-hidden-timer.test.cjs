@@ -1,9 +1,9 @@
 'use strict';
-/* P1 回归（G7 审查 2）：hidden 窗口里节流 timer fire 后不得再触发 reader.read() / onSnapshot。
- * 修复前路径：150ms 文本节流 timer 在窗口已隐藏时 fire → reader.read() 被 gate 拒为
- * unverified_view → coordinator 视为 fatal（transient 名单不含）→ runtime.shutdown →
- * geometryState 抹掉，还原窗口后雪景从零重建。修复后：timer fire 时 visibility 短路，
- * 不产生任何读与 snapshot；可见性恢复由 visibility mark / 下一 mutation 的 rAF 读承担。 */
+/* P1 回归（G7 审查 2）＋R2 零自唤醒（03-ZERO-WAKE §4）：hidden 窗口里不得有任何节流定时器被 arm 或 fire。
+ * 旧缺陷两层：① 节流 timer 在窗口已隐藏时 fire → reader.read() 被 gate 拒为 unverified_view →
+ * coordinator 视为 fatal（transient 名单不含）→ runtime.shutdown → geometryState 抹掉，还原窗口后雪景从零重建；
+ * ② 节流入队先于隐藏门——hidden 期间流式标记仍被吸进 100/150ms 窗口反复 arm/fire 定时器，渲染器被持续唤醒。
+ * 修复后：mark() 在节流入队之前判 hidden，撤销未决延迟任务与票据；timer fire 处保留可见性短路作双保险。 */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -49,7 +49,7 @@ function makeWatch() {
     setVisibility(v) { visibility = v; } };
 }
 
-test('hidden 期间节流 timer fire 不触发读与 snapshot（P1 回归）', () => {
+test('hidden 期间标记在节流入队前短路：零定时器、零读、零 snapshot；可见期遗留定时器被撤销（P1 回归＋R2 零自唤醒）', () => {
   const t = makeWatch();
   assert.equal(t.watch.start(), true);
   t.flushFrames();                                  // 初始 mark("start") 读
@@ -58,32 +58,51 @@ test('hidden 期间节流 timer fire 不触发读与 snapshot（P1 回归）', (
 
   t.setVisibility('hidden');
   t.watch.invalidate('visibility', false);          // 真实可见性事件：hidden 直接早退
-  t.watch.invalidate('text', false);                // 第一个 text mark：hidden 即时路径早退
-  t.watch.invalidate('text', false);                // 第二个 text mark：被 150ms 窗口吸收并 arm timer
-  assert.ok(t.timers.size > 0, '节流窗口 arm 了 timer');
+  t.watch.invalidate('text', false);                // 第一个 text mark：hidden 期间不进节流窗口
+  t.watch.invalidate('text', false);                // 第二个 text mark：同样不 arm（旧实现这里吸收进 150ms 窗口并 arm timer）
+  assert.equal(t.timers.size, 0, 'R2 零自唤醒：hidden 期间节流入队前短路，不 arm 定时器（旧实现 ≥1）');
   assert.equal(t.readerState.reads, 1, 'hidden 期间即时路径不读');
-  t.flushTimers();                                  // timer 在仍 hidden 时 fire
-  assert.equal(t.readerState.reads, 0 + 1, '修复后：hidden 时 timer fire 不读（修复前这里会多一次 read → unverified_view → shutdown）');
-  assert.equal(t.snapshots.length, 0, 'hidden 时 timer fire 不送 snapshot');
+  t.flushTimers();                                  // 没有定时器可 fire
+  assert.equal(t.readerState.reads, 1, '修复后：hidden 时零定时器 fire、不读（旧实现 timer 在 hidden 里 fire 后靠可见性短路兜底）');
+  assert.equal(t.snapshots.length, 0, 'hidden 时零 snapshot');
+
+  t.setVisibility('visible');
+  t.watch.invalidate('visibility', false);          // 恢复：即时路径补读
+  t.flushFrames();
+  t.snapshots.length = 0;
+  t.watch.invalidate('text', false);
+  t.watch.invalidate('text', false);
+  assert.equal(t.timers.size, 1, '可见时吸收路径照常 arm timer');
+  t.setVisibility('hidden');
+  t.watch.invalidate('visibility', false);          // 可见期 arm 的定时器随转 hidden 撤销（票据换代）
+  assert.equal(t.timers.size, 0, '转 hidden 撤销未决节流定时器（旧实现留着它，隐藏期照 fire）');
+  t.flushTimers();
+  assert.equal(t.readerState.reads, 2, '撤销后的定时器不产生读（恢复读 1 ＋ 可见即时读 1）');
+  assert.equal(t.snapshots.length, 0, '撤销后的定时器不产生 snapshot');
   t.watch.dispose();
 });
 
-test('恢复可见后节流照常工作', () => {
+test('恢复可见后节流照常工作：恢复读恰一次、窗口吸收照常 arm 与 fire', () => {
   const t = makeWatch();
   assert.equal(t.watch.start(), true);
   t.flushFrames();
   t.snapshots.length = 0;                           // 清初始快照
   t.setVisibility('hidden');
-  t.watch.invalidate('text', false);
+  t.watch.invalidate('visibility', false);
+  t.watch.invalidate('text', false);                // hidden：入队前短路，节流窗口不被隐藏期标记污染
+  assert.equal(t.timers.size, 0);
   t.setVisibility('visible');
-  t.flushTimers();                                  // 上一节流窗口（若有）在可见恢复后 fire：正常读
-  t.watch.invalidate('text', false);                // 立即路径
+  t.watch.invalidate('visibility', false);          // 恢复可见：即时路径读
   t.flushFrames();
+  t.snapshots.length = 0;                           // 只考察恢复后的节流行为
+  t.watch.invalidate('text', false);                // 窗口干净：走即时路径
+  t.flushFrames();
+  t.snapshots.length = 0;
   t.watch.invalidate('text', false);
   t.watch.invalidate('text', false);                // 第二个被吸收 → timer
-  assert.ok(t.timers.size > 0, '可见时吸收路径 arm timer');
+  assert.equal(t.timers.size, 1, '可见时吸收路径 arm timer');
   t.flushTimers();
-  assert.ok(t.readerState.reads >= 2, '可见恢复后读恢复正常');
+  assert.ok(t.readerState.reads >= 3, '可见恢复后读恢复正常');
   assert.equal(t.snapshots.length, 1, '可见时 timer fire 送一次 snapshot');
   t.watch.dispose();
 });

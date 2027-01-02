@@ -202,3 +202,19 @@ test("启动自愈：文档可读但该主题没有设置键——快照照旧�
   assert.equal(s.memfs.readdirSync(SNAP_DIR).length, 0, "该主题无设置键：快照按状态已前进回收");
   assert.equal(readSnap(s.memfs), null);
 });
+
+test("快照文件读失败（EACCES，Windows 瞬时占用）：readSnapshot 按瞬时 io 处理、不当坏文件——快照原样保留、不被自愈清掉（A10 P2-F2）", async (t) => {
+  const s = setup(t);
+  const { current } = await seedWithSnapshot(s);
+  const before = s.memfs.readFileSync(snapPath);
+  /* 读快照文件的那一次 readFileSync 抛 EACCES（failNext 一次性注入面）：激活自愈说不清就整份不动 */
+  s.memfs.failNext("readFileSync", { pathRe: /settings-snapshots\/snowtale\/[0-9a-f]{64}\.json$/, code: "EACCES" });
+  s.mk();
+  const snap = readSnap(s.memfs);
+  assert.ok(snap, "EACCES 读失败：快照不得被当坏文件删掉（catch 若改 {bad:true} 会被 touchSnapshots 清走＝红）");
+  assert.deepEqual(snap, JSON.parse(before.toString("utf8")), "快照内容原样（逐键一致）");
+  assert.equal(s.memfs.readdirSync(SNAP_DIR).length, 1, "目录里仍然只有这一份快照");
+  assert.equal(s.memfs.calls.filter((c2) => c2.op === "unlink" && /settings-snapshots\/snowtale\/[0-9a-f]{64}\.json$/.test(String(c2.p))).length, 0,
+    "自愈对读失败的快照零 unlink");
+  void current;
+});

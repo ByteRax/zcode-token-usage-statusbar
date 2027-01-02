@@ -1,0 +1,4 @@
+# A08：对账锚按来源包字节保存（matrix/coverage 为 CRLF 原件），禁止 git 换行归一化。
+catalog.json -text
+matrix.csv -text
+coverage.csv -text

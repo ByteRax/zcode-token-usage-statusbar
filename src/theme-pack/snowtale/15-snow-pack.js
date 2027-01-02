@@ -202,7 +202,7 @@ function zuThemeSnowProvider(opts) {
           var engineRendererArgs = function () {
             return { document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
               quality: ctx.runtime.quality, simulation: simulation, res: opts.res || null,
-              snowDetail: snowDetail,
+              snowDetail: snowDetail, wakes: opts.wakes || null, wakesBackends: opts.wakesBackends || null,
               onFirstFrame: signalFirstFrame,
               isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
               /* SnowFX 4.1 · 审查 A P1-3：风声接线——GPU 场景每帧回的归一风强驱动 AudioBus 的循环风声（bell 关＝无总线＝不接）。 */
@@ -253,7 +253,7 @@ function zuThemeSnowProvider(opts) {
           if (!renderer) {
           renderer = zuThemeCreateRenderer({ document: opts.document, window: opts.window, root: opts.root, scope: ctx.scope,
             simulation: simulation, quality: ctx.runtime.quality, now: opts.now, res: opts.res || null,
-            snowDetail: snowDetail,
+            snowDetail: snowDetail, wakes: opts.wakes || null, wakesBackends: opts.wakesBackends || null,
             onFirstFrame: signalFirstFrame,
             isCurrent: function () { return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true; },
             onFault: function (reason) {
@@ -267,9 +267,25 @@ function zuThemeSnowProvider(opts) {
           if (opts.enableInteraction === true && !still) {
             if (typeof zuSnowCreateInput !== "function") throw new Error("interaction unavailable");
             ctx.scope.defer(stopInput);
-            if (settings.bell && capabilities.indexOf("audio") >= 0 && typeof opts.window.AudioContext === "function") bell = zuSnowCreateBell(opts.window, function () {
-              return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true && opts.document.visibilityState === "visible";
-            }, opts.res || null);
+            if (settings.bell && capabilities.indexOf("audio") >= 0 && typeof opts.window.AudioContext === "function") {
+              bell = zuSnowCreateBell(opts.window, function () {
+                return !ctx.signal.aborted && opts.isCurrent(ctx.generation) === true && opts.document.visibilityState === "visible";
+              }, opts.res || null, opts.wakes || null);
+              /* R2 零自唤醒（03-ZERO-WAKE §1）：隐藏即停音频——常驻风声循环源在 hidden 后必须停，
+               * 不靠下一帧 onWind（帧已经停了，没有下一帧）。pause 保留上下文：恢复不要求新手势；
+               * 风声只在恢复后下一帧风强 >0.02 时重建（不续期）。监听随 scope.defer 统一拆除。 */
+              if (typeof opts.document.addEventListener === "function") {
+                var onAudioVisibility = function () {
+                  if (bell && opts.document.visibilityState !== "visible") { try { bell.pause(); } catch (e) { } }
+                };
+                opts.document.addEventListener("visibilitychange", onAudioVisibility);
+                if (ctx.scope && typeof ctx.scope.defer === "function") {
+                  ctx.scope.defer(function () {
+                    try { opts.document.removeEventListener("visibilitychange", onAudioVisibility); } catch (e) { }
+                  });
+                }
+              }
+            }
             /* SnowFX 4.1 · F14：堆雪人那一声走 AudioBus 的雪球音（没有 play 的旧桩回退 ring）。 */
             if (typeof simulation.setBell === "function") simulation.setBell(settings.bell === true, bell ? function () { if (!(typeof bell.play === "function" && bell.play("snowball"))) bell.ring(); } : null,
               bell && typeof bell.ringSanta === "function" ? function () { bell.ringSanta(); } : null);

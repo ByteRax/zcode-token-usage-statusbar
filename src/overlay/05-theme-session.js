@@ -14,7 +14,17 @@
  * 追加 weather:1——SnowTale 是 weatherSummary 唯一源（2Hz 独立门、三元元器件去重、晚加入回放快照、
  * 来源离场／挂起／降级发 clear 撤偏移）。policy
  * 静态分配（隐藏／失焦／忙＋低电量＋五档，只在变化时发，zuThemePolicyPref 接入点＋storage 多窗口同步；
- * 压力自适应无可靠全局耗时来源不启用）。 */
+ * 压力自适应无可靠全局耗时来源不启用）。
+ * Theme 2.1 R2（IF-R2.0 §4b／§5，A05）：文档隐藏硬停——首次进入隐藏第一句原子标记 paused＋换代际令牌
+ * （pauseEpoch），先于任何缓存/gate 工作与异步初始化；撤销可撤销定时器（aiTimer/envTimer/slotRetry/
+ * xferTimer/统计去抖与统计在途看门狗），保留恢复/销毁必需的监听与帧（hello/mount/suspend/resume/promote/dispose）。
+ * Theme 2.1 R2 W3（FIXCORE）：恢复链末尾对「面板仍开＋活动实例已有 firstFrame＋槽位仍在文档」恰补一帧 ui
+ * （R2-C：包侧表单可能已被隐藏期处理清掉；勘误 #31 同类，恢复必需帧单列账）。
+ * 隐藏期装饰帧（env/event/link/policy/settings/ui/statsView）不投递、只更新缓存；AI TTL 改「到期时间」
+ * 记录（aiExpireAt）不续排定时器，恢复按到期时间一次回中性；在途 buddyTransfer 隐藏即 abort（wire
+ * disabled）并闩住；retrySlot 隐藏期不排；电池/用户档/忙闲的 policy 变化缓存、恢复合并一次（每实例
+ * 至多一次 env＋一次 policy）。status() 新增 wakes{scheduled,fired,draw,layout,workerTicks,audio,ipc}
+ * 与 paused（§4b）。 */
  /* 没有实时统计可看时，按宿主会话快照的 control 判「在途」：prewarming／running、或 activeWorks 非空是在途；草稿与三种已结束
   * （completedSuccess／completedInterrupted／error——宿主 sessionPhaseSchema 没有 "idle"）是闲；拿不到 control 或不认识的阶段按忙。
   * 调用方与来由见 08 分片的 updateLive。 */
@@ -94,21 +104,33 @@
  /* IF-v2 §I：weatherSummary 缓存（SnowTale 唯一源；null＝无缓存）与每来源 2Hz 节流记账。 */
  var wxScene = null, wxWind = 0, wxLight = "neutral", wxAts = new Map();
  var polMode = "auto", polLevel = 0, polReason = "user", polDirty = false, linkPrev = null;
- function nowMs() { try { return typeof opts.now === "function" ? opts.now() : Date.now(); } catch (e) { return Date.now(); } } function current() { if (dead) return false; try { if (typeof MY_GEN === "number" && generation !== MY_GEN) return false; if (typeof stale === "function" && stale()) return false; if (typeof mobileMode !== "undefined" && mobileMode) return false; } catch (e) { return false; } return true; } var copy = zuThemeClone, isObj = zuThemePlainObject; function settingsFor(id, snap) { var v = snap && snap.settings ? snap.settings[id] : null; return copy(isObj(v) ? v : {}); } function runtimeFor(snap) { return copy(snap && isObj(snap.runtime) ? snap.runtime : { quality: "adaptive" }); } function envState() { return { busy: envBusy, mobile: typeof mobileMode !== "undefined" && mobileMode === true, panelOpen: panelOpen }; }
+ /* Theme 2.1 R2（IF-R2.0 §4b／§5）：隐藏硬停状态——paused＝会话级硬停门；pauseEpoch＝换代际令牌
+  * （隐藏/恢复沿各推进一次，标识当前生命周期代）；wakes＝Core 自发工作累计（scheduled/fired＝定时器
+  * 登记/执行——含统计去抖与安全看门狗，ipc＝自发 postMessage 帧；draw/layout/workerTicks/audio 恒 0，
+  * 缺键即契约破坏）；polSent＝已实际投递的 policy（隐藏期缓存变化，恢复合并一次）；envDirty＝隐藏期
+  * env 状态变过（恢复合并一次）；aiExpireAt＝AI TTL 到期时间记录（隐藏期不续排定时器）。 */
+ var paused = false, pauseEpoch = 0, envDirty = false, aiExpireAt = 0;
+ var wakes = { scheduled: 0, fired: 0, draw: 0, layout: 0, workerTicks: 0, audio: 0, ipc: 0 };
+ var polSent = { mode: null, level: -1, reason: null };
+ function nowMs() { try { return typeof opts.now === "function" ? opts.now() : Date.now(); } catch (e) { return Date.now(); } }
+ /* 定时器统一入口（IF-R2.0 §4b）：scheduled＝登记、fired＝执行，全经此处记账（统计去抖与安全看门狗
+  * 同账——「去抖定时器与 TTL 续期计 scheduled/fired」）。调用点已各自保证 on 可用。 */
+ function arm(fn, ms) { wakes.scheduled++; var id = on(function () { wakes.fired++; fn(); }, ms); return id === undefined ? null : id; } function current() { if (dead) return false; try { if (typeof MY_GEN === "number" && generation !== MY_GEN) return false; if (typeof stale === "function" && stale()) return false; if (typeof mobileMode !== "undefined" && mobileMode) return false; } catch (e) { return false; } return true; } var copy = zuThemeClone, isObj = zuThemePlainObject; function settingsFor(id, snap) { var v = snap && snap.settings ? snap.settings[id] : null; return copy(isObj(v) ? v : {}); } function runtimeFor(snap) { return copy(snap && isObj(snap.runtime) ? snap.runtime : { quality: "adaptive" }); } function envState() { return { busy: envBusy, mobile: typeof mobileMode !== "undefined" && mobileMode === true, panelOpen: panelOpen }; }
  /* SnowFX 4.1：ai 快照只在「该实例协商出 caps.ai」时附带（Theme 2.1：caps 声明或 legacy 规则 snowtale ≥1.3.0；
   * mount 载荷保持旧契约——mount 先于 ready，能力还不可知，包侧 ai 缺失即中性）。 */
  function envStateFor(r) { var e = envState(); if (r && r.aiOk) e.ai = { version: 1, phase: !envBusy ? "idle" : aiHint || (aiTps !== null && aiTps > 0 ? "generating" : "unknown"), speedTps: aiTps, contextRisk: aiCtx, quotaRisk: aiQuota }; return e; }
  function aiCompose() { return JSON.stringify([!envBusy ? "idle" : aiHint || (aiTps !== null && aiTps > 0 ? "generating" : "unknown"), aiTps, aiCtx, aiQuota]); }
  /* 速度样本 ≤4Hz 合并广播：距上次 ≥250ms 立即发，否则排一个尾随定时器（同一时刻至多一个；busy/panel 变化
   * 仍走 workChanged/openSettings 自己的既有去抖，不经过这里）。样本没带来任何变化就不发。 */
- function aiPace() { if (dead) return; var next = aiCompose(); if (next === aiJson) return; aiJson = next; if (!on) { broadcastEnv(); return; } if (aiTimer !== null) return; var wait = aiSentAt + ZU_THEME_AI_GAP_MS - nowMs(); if (wait <= 0) { aiSentAt = nowMs(); broadcastEnv(); return; } aiTimer = on(function () { aiTimer = null; if (dead) return; aiSentAt = nowMs(); broadcastEnv(); }, wait); }
+ function aiPace() { if (dead || paused) return;   /* 隐藏期 cache-only：不消耗 aiJson（恢复按缓存变化合并一次） */ var next = aiCompose(); if (next === aiJson) return; aiJson = next; if (!on) { broadcastEnv(); return; } if (aiTimer !== null) return; var wait = aiSentAt + ZU_THEME_AI_GAP_MS - nowMs(); if (wait <= 0) { aiSentAt = nowMs(); broadcastEnv(); return; } aiTimer = arm(function () { aiTimer = null; if (dead) return; aiSentAt = nowMs(); broadcastEnv(); }, wait); }
  /* 08 分片 updateLive 的喂入口：{ tps, phase, contextPct, quotaPct }。tps 有限数才收（钳到 0..2000，仅视觉钳制），
   * 3s 无新样本回归 null（过期定时器随样本重臂）；phase ∈ thinking/generating/tool 粘性更新（null 不清）；
   * 两个 pct 由 zuThemeAiRisk 归一为枚举，解析不出（null）保持原档不回退未知。不收任何文本/ID/数值明细。 */
  function aiUpdate(sample) {
    if (dead || !isObj(sample)) return;
    var t = sample.tps;
-   if (typeof t === "number" && isFinite(t)) { aiTps = Math.max(0, Math.min(ZU_THEME_AI_TPS_MAX, t)); if (aiExpire !== null && off) { try { off(aiExpire); } catch (e) {} } if (on) aiExpire = on(function () { aiExpire = null; if (!dead && aiTps !== null) { aiTps = null; aiPace(); } }, AI_TTL); }
+   /* 隐藏期：样本只进缓存，TTL 改「到期时间」记账、不续排定时器（IF-R2.0 §5）；恢复按到期时间裁决 */
+   if (typeof t === "number" && isFinite(t)) { aiTps = Math.max(0, Math.min(ZU_THEME_AI_TPS_MAX, t)); if (paused) { aiExpireAt = nowMs() + AI_TTL; } else { if (aiExpire !== null && off) { try { off(aiExpire); } catch (e) {} } if (on) aiExpire = arm(function () { aiExpire = null; if (!dead && aiTps !== null) { aiTps = null; aiPace(); } }, AI_TTL); aiExpireAt = nowMs() + AI_TTL; } }
    var h = sample.phase;
    if (h === "thinking" || h === "generating" || h === "tool") aiHint = h;
    var rc = zuThemeAiRisk(sample.contextPct); if (rc !== "unknown") aiCtx = rc;
@@ -123,12 +145,19 @@
    if (dead || ZU_THEME_EVENT_KINDS.indexOf(kind) < 0) return false;
    var t = nowMs(), cd = ZU_THEME_EVENT_COOLDOWN[kind] || 0;
    if (t - (evLast[kind] !== undefined ? evLast[kind] : -Infinity) < cd) return false;
+   evLast[kind] = t;   /* 冷却记账照常（缓存） */
+   if (paused) return false;   /* 隐藏不投装饰帧（IF-R2.0 §5）：seq 不消耗、事件不补投 */
    if (evSeq >= ZU_THEME_SEQ_MAX) return false;
    evSeq++;
-   evLast[kind] = t;
    map.forEach(function (r) { if (r.caps && r.caps.events && r.mode === "live") post(r, "event", { version: 1, generation: generation, seq: evSeq, kind: kind }); });
    return true;
- } function post(r, type, payload) { if (dead || !r) return; try { win.postMessage(Object.assign({ __raxTheme: r.nonce, dir: "host", instance: r.id, type: type }, payload || {}), "*"); } catch (e) { drops.postFailed++; } }
+ }
+ /* 隐藏硬停投递门（IF-R2.0 §5）：env/event/link/policy/settings/ui/statsView 是装饰帧，paused 一律不投
+  * （转发口只更新缓存，恢复时合并）；hello/mount/suspend/resume/promote/dispose 属挂载与恢复/销毁必需帧
+  * 仍投（revoke 回调的 eachLive post suspend 单列账计入 ipc，03 §1）。postForce 仅限一次性状态清理帧
+  * （在途 transferAbort：投了包才清本地交接态，属恢复必需）。wakes.ipc＝自发 postMessage 帧累计。 */
+ var ZU_PAUSED_DROP = { env: 1, event: 1, link: 1, policy: 1, settings: 1, ui: 1, statsView: 1 }, postForce = false;
+ function post(r, type, payload) { if (dead || !r) return; if (paused && !postForce && ZU_PAUSED_DROP[type]) return; wakes.ipc++; try { win.postMessage(Object.assign({ __raxTheme: r.nonce, dir: "host", instance: r.id, type: type }, payload || {}), "*"); } catch (e) { drops.postFailed++; } }
  /* ===== Theme 2.1 W2（IF-v1.1 §B／§C）：link 联动仲裁与 policy 策略分配（A02 Core） =====
   * 偏好接入点：zuThemePolicyPref() 是顶层函数（A08 会定义；缺席按 { mode:"auto", link:true }）。
   * A08 在改配置后调 zuThemeSession.policyChanged()；window storage（zusage3.themePolicy／
@@ -161,9 +190,9 @@
   * 同一 token 的 commit／abort 幂等（xfer 清空后迟到帧全部无害）。 */
  function xferToken() { var b = new Uint8Array(16), i, c = null; try { c = opts.crypto || win.crypto; } catch (e) { } if (!c || typeof c.getRandomValues !== "function") c = null; if (c) { try { c.getRandomValues(b); } catch (e) { c = null; } } if (!c) for (i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256); var s = ""; for (i = 0; i < 16; i++) s += (b[i] | 0x100).toString(16).slice(1); return s; }
  function xferDisarm() { if (xferTimer !== null && off) { try { off(xferTimer); } catch (e) { } } xferTimer = null; }
- function xferArm() { xferDisarm(); if (!on) return; xferTimer = on(function () { xferTimer = null; if (xfer) xferAbort("timeout"); }, ZU_XFER_STEP_MS); }
- function xferAbort(reason) { if (!xfer) return; var token = xfer.token, rcv = map.get(xfer.recvId), src = map.get(xfer.srcId), wire = ZU_XFER_ABORT_WIRE[reason] || "unsafe"; xferDisarm(); xfer = null; recvArmed = false; /* abort 帧带对端 source 与枚举内 reason（包侧精确键集与枚举双严校）：接收方（frostrink）收到的 source 是 snowtale，源方（snowtale）收到的 source 是 frostrink */ if (rcv) numberedPost(rcv, "link", { source: "snowtale", kind: "transferAbort", token: token, reason: wire }); if (src) numberedPost(src, "link", { source: "frostrink", kind: "transferAbort", token: token, reason: wire }); }
- function xferOffer() { if (xfer || !recvArmed || !linkOn()) return; var src = liveLinkOf("snowtale"), rcv = liveLinkOf("frostrink"); if (!src || !rcv || rcv.id !== recvId) return; xfer = { token: xferToken(), recvId: rcv.id, srcId: src.id, step: "offer" }; numberedPost(src, "link", { source: "frostrink", kind: "transferOffer", token: xfer.token, scene: recvScene }); xferArm(); }
+ function xferArm() { xferDisarm(); if (!on) return; xferTimer = arm(function () { xferTimer = null; if (xfer) xferAbort("timeout"); }, ZU_XFER_STEP_MS); }
+ function xferAbort(reason) { if (!xfer) return; var token = xfer.token, rcv = map.get(xfer.recvId), src = map.get(xfer.srcId), wire = ZU_XFER_ABORT_WIRE[reason] || "unsafe"; xferDisarm(); xfer = null; recvArmed = false; /* abort 带对端 source 与枚举内 reason（包侧精确键集与枚举双严校）：接收方（frostrink）收到的 source 是 snowtale，源方（snowtale）收到的 source 是 frostrink。abort 是一次性状态清理帧：隐藏期仍投（postForce），包侧据此清本地交接态 */ postForce = true; try { if (rcv) numberedPost(rcv, "link", { source: "snowtale", kind: "transferAbort", token: token, reason: wire }); if (src) numberedPost(src, "link", { source: "frostrink", kind: "transferAbort", token: token, reason: wire }); } finally { postForce = false; } }
+ function xferOffer() { if (paused || xfer || !recvArmed || !linkOn()) return;   /* 隐藏期只闗 recvArmed，恢复后等下一个 transferReady（IF-R2.0 §5） */ var src = liveLinkOf("snowtale"), rcv = liveLinkOf("frostrink"); if (!src || !rcv || rcv.id !== recvId) return; xfer = { token: xferToken(), recvId: rcv.id, srcId: src.id, step: "offer" }; numberedPost(src, "link", { source: "frostrink", kind: "transferOffer", token: xfer.token, scene: recvScene }); xferArm(); }
  /* 校验通过后的仲裁分派：rinkPhase 边沿去重；weatherSummary 三元器件去重（变化才转发）；
   * transfer 按 token／step／身份推进（W2 只对接 penguins）。 */
  function linkDispatch(r, kind, frame) {
@@ -268,14 +297,65 @@
    for (var i = 1; i < cands.length; i++) { var c = cands[i]; if (c.level > best.level || (c.level === best.level && ZU_POLICY_REASON_PREC[c.reason] > ZU_POLICY_REASON_PREC[best.reason])) best = c; }
    return { mode: pref.mode, level: best.level, reason: best.reason };
  }
- /* 只在变化时发（用户切换立即发）；polDirty 进 status()（「每次改变记」，变化前不污染旧 status 形状）。 */
- function policyRecompute() { if (dead) return; var p = policyCompute(); if (p.mode === polMode && p.level === polLevel && p.reason === polReason) return; polMode = p.mode; polLevel = p.level; polReason = p.reason; polDirty = true; map.forEach(function (o) { if (o.caps && o.caps.policy) numberedPost(o, "policy", { mode: polMode, level: polLevel, reason: polReason }); }); }
+ /* 只在变化时发（用户切换立即发）；polDirty 进 status()（「每次改变记」，变化前不污染旧 status 形状）。
+  * R2（IF-R2.0 §5）：隐藏期 policy 变化（hidden 档沿、电池/用户档/忙闲）只进缓存不投递；polSent 记
+  * 「已实际投递」值，恢复时 policyFlush 与缓存比对补投一次。 */
+ function postPolicy() { map.forEach(function (o) { if (o.caps && o.caps.policy) numberedPost(o, "policy", { mode: polMode, level: polLevel, reason: polReason }); }); polSent = { mode: polMode, level: polLevel, reason: polReason }; }
+ function policyRecompute() { if (dead) return; var p = policyCompute(); if (p.mode === polMode && p.level === polLevel && p.reason === polReason) return; polMode = p.mode; polLevel = p.level; polReason = p.reason; polDirty = true; if (paused) return;   /* 隐藏期缓存不投 */ postPolicy(); }
+ function policyFlush() { if (dead || paused) return; if (polSent.mode === polMode && polSent.level === polLevel && polSent.reason === polReason) return; postPolicy(); }
  /* link 偏好沿：开→关 → 一次 waiting＋撤天气偏移＋中止在途＋停转发（转发口现读 linkOn）；关→开不重放（缓存已清，等下个边沿）。 */
  function linkPrefEdge() { if (dead) return; var onNow = linkOn(); if (linkPrev !== null && linkPrev && !onNow) { rinkReset("link_off"); wxReset(); } linkPrev = onNow; }
  /* A08 配置变化入口：policy 重算＋link 偏好沿（一个入口管 zusage3.themePolicy／zusage3.themeLink）。 */
  function policyChanged() { policyRecompute(); linkPrefEdge(); }
  function onStorage(e) { try { if (!e || (e.key !== "zusage3.themePolicy" && e.key !== "zusage3.themeLink")) return; } catch (err) { return; } policyChanged(); }
- function onVisChange() { policyRecompute(); }
+ /* ===== R2 W1-A05：隐藏硬停／恢复（IF-R2.0 §5；03-ZERO-WAKE §1 第 1/2 条） =====
+  * 宿主事件登记：硬停信号＝document 的 visibilitychange（doc.hidden／visibilityState==="hidden"）——
+  * Electron 的遮挡/最小化在宿主里先落到 Blink visibilityState，以 visibilitychange 为最小公共信号；
+  * blur/focus（失焦仍可见）不硬停，只参与 policy 的 focus 档（03 §口径：失焦允许低频）。
+  * 首次进入隐藏第一句原子标记 paused＋换代际令牌（pauseEpoch），先于任何缓存/gate 工作与异步初始化；
+   * 撤销可撤销定时器（aiTimer/envTimer/slotRetry/xferTimer/统计去抖与统计在途看门狗——W3-R3 归因：
+   * 05-theme-stats 的 60s 在途回执看门狗隐藏期停摆取件下会在稳态窗触发一次，已并入队列 pause() 撤销清单），
+   * 保留恢复/销毁必需的监听
+   * （message/storage/visibilitychange/blur/focus/battery）。恢复：重验当前配置与可见性后，至多一次
+   * env＋一次 policy（缓存合并），TTL 按到期时间一次回中性，无租约时排一次槽位重试；弹框仍开着且活动
+   * 实例已有首帧则恰补一帧 ui（R2-C，勘误 #31 同类）。 */
+ function pauseCore() {
+   if (paused || dead) return;
+   policyRecompute();   /* hidden 档边沿帧允许且只一次（IF-R2.0 §5 口径，theme-policy 钉住）：同一同步段内先投后停，其后 paused */
+   paused = true; pauseEpoch++;
+   if (aiTimer !== null || envTimer !== null) envDirty = true;   /* 已决策未投递的 env 合并到恢复一次 */
+   if (aiTimer !== null && off) { try { off(aiTimer); } catch (e) { } aiTimer = null; }
+   if (envTimer !== null && off) { try { off(envTimer); } catch (e) { } envTimer = null; }
+   if (slotRetry !== null && off) { try { off(slotRetry); } catch (e) { } slotRetry = null; }
+   if (aiExpire !== null && off) { try { off(aiExpire); } catch (e) { } aiExpire = null; }
+   aiExpireAt = aiTps !== null ? nowMs() + AI_TTL : 0;   /* TTL 改到期时间记录（隐藏期不续排） */
+   xferAbort("suspend");   /* 在途交接隐藏即 abort（wire disabled）并闗住；恢复后等下一个 transferReady */
+   if (statistics && typeof statistics.pause === "function") { try { statistics.pause(); } catch (e) { } }
+ }
+ function resumeCore() {
+   if (!paused || dead) return;
+   paused = false; pauseEpoch++;
+   policyRecompute(); policyFlush();   /* 恢复后至多一次 policy（隐藏期缓存变化合并一次） */
+   if (aiTps !== null && aiExpireAt && nowMs() >= aiExpireAt) aiTps = null;   /* 隐藏期已过期：回中性一次 */
+   if (envDirty || aiCompose() !== aiJson) { broadcastEnv(); aiJson = aiCompose(); }   /* 每实例至多一次 env */
+   envDirty = false;
+   if (aiTps !== null && on && aiExpire === null && aiExpireAt) { aiExpire = arm(function () { aiExpire = null; if (!dead && aiTps !== null) { aiTps = null; aiPace(); } }, Math.max(1, aiExpireAt - nowMs())); }   /* 未到期续剩余 TTL */
+   if (!lease && map.size) retrySlot();   /* 恢复后仍无租约则排一次 */
+   if (statistics && typeof statistics.resume === "function") { try { statistics.resume(); } catch (e) { } }
+   /* R2-C（W3，勘误 #31 同类）：隐藏期 Core 吞 ui 装饰帧是对的，但恢复后弹框若仍开着，包侧表单可能已被
+    * 隐藏期处理清掉（真机 SnowTale 弹框 slot 多次隐藏恢复后空白）——恢复链末尾对仍在文档里的槽位恰补
+    * 一帧 ui（恢复必需帧，计 wakes.ipc 单列账；wakes.py 稳态窗不含恢复沿，不受影响）。判定与 openSettings
+    * 同口径：panelOpen＋settingsThemeId（缺席取活动实例）且该实例已有 firstFrame（首帧未到的由 onFirstFrame
+    * 的 #31 路径补）；slotEl 已被移出文档（isConnected===false）则不补发。 */
+   if (panelOpen && slotEl && slotEl.isConnected !== false) { var act = settingsThemeId ? live(settingsThemeId) : live(); if (act && act.firstFrame) sendUi(act); }
+ }
+ function onVisChange() {
+   var isHidden = false;
+   try { isHidden = doc.hidden === true || doc.visibilityState === "hidden"; } catch (e) { isHidden = false; }
+   if (isHidden) { pauseCore(); return; }
+   resumeCore();
+   policyRecompute();   /* 失焦/回焦沿（可见期）：focus 档照常重算；可见沿经过 resumeCore 后这里是幂等空转 */
+ }
  /* ===== W2 块结束 ===== */  /* 跨世界取元素（勘误 2026-12-17）：DOM 节点过不了 postMessage 的结构化克隆——浏览器抛 DataCloneError，mount 根本到不了
     * 隔离世界（真机一点「应用」就 8 s init_failed）。两个世界共享同一份 DOM：Core 把实例 id 写在图层元素的
     * data-zu-theme-instance 上，mount 只传实例 id，包按信封里的 instance 查回同一个元素。设置槽（ui 消息）同理。 */
@@ -286,8 +366,9 @@
  function collect(mode, operationId) { var out = []; map.forEach(function (r) { if (r.mode === mode && (operationId === undefined || r.operationId === operationId)) out.push(r); }); return out; }
  function eachLive(fn) { collect("live").forEach(fn); } function eachTrial(fn, operationId) { collect("trial", operationId).forEach(fn); }
  function all() { var out = []; map.forEach(function (r) { out.push(r); }); return out; } function releaseSlot() { slotTries = 0; if (slotRetry !== null && off) { try { off(slotRetry); } catch (e) { } slotRetry = null; } if (lease && typeof zuThemeEnvRelease === "function") { try { zuThemeEnvRelease(lease); } catch (e) { } } lease = null; } function ensureSlot() { if (lease || typeof zuThemeEnvAcquire !== "function") return !!lease; var revoke = function (reason) { if (!lease) return; lease = null; eachLive(function (r) { post(r, "suspend", { reason: reason }); r.state = "suspended"; }); rinkReset("suspend"); retrySlot(); }; try { lease = zuThemeEnvAcquire("theme", generation, revoke); } catch (e) { lease = null; } if (lease && lease.ok) { lease = lease.token; slotTries = 0; return true; } lease = null;   /* 未借到的回执不留在变量里 */ retrySlot(); return false; } function retrySlot() {
- /* 前景槽位暂被占用时的有界重试：快速档 12 次后转 5 秒慢档。 */
- if (slotRetry !== null || dead || !map.size || !on) return; slotTries++; slotRetry = on(function () { slotRetry = null; if (dead || lease || !map.size) return; if (ensureSlot()) eachLive(function (r) { if (r.state === "suspended") { r.state = "ready"; post(r, "resume", {}); linkLateJoin(r); } }); }, slotTries > 12 ? 5000 : 250); } function reveal(r) { if (r.layer && r.layer.hasAttribute && r.layer.hasAttribute("hidden")) { try { r.layer.removeAttribute("hidden"); } catch (e) { } } ensureSlot(); } function startInstance(spec) { if (!zuThemeHexId(spec.id) || !zuThemeHexId(spec.nonce)) { fail(spec.themeId, "init_failed"); return; } if (map.has(spec.id)) return; var snap = client.snapshot(), baseLock = snap ? zuThemeLockOf(snap, spec.themeId) : null; var r = { id: spec.id, nonce: spec.nonce, themeId: spec.themeId, lockDigest: spec.lockDigest || null, wantDigest: spec.wantDigest || spec.lockDigest || null, version: spec.version || null, mode: spec.mode, state: "loading", layer: null, firstFrame: false, operationId: spec.operationId || null, token: spec.token || null, base: baseLock ? baseLock.digest : null, sentSettings: "", sentRuntime: "" }; map.set(r.id, r); lastFaults.delete(r.themeId); ping(); if (r.mode === "live") liveIds.set(r.themeId, r.id); var settings = r.mode === "trial" && isObj(spec.settings) ? copy(spec.settings) : settingsFor(r.themeId, snap); var runtime = r.mode === "trial" && isObj(spec.runtime) ? copy(spec.runtime) : runtimeFor(snap); r.sentSettings = JSON.stringify(settings); r.sentRuntime = JSON.stringify(runtime); r.layer = createLayer(r.mode, r.themeId, r.id); post(r, "hello", {});
+ /* 前景槽位暂被占用时的有界重试：快速档 12 次后转 5 秒慢档。隐藏期不排（IF-R2.0 §5）：恢复时
+  * resumeCore 对仍无租约的会话恰排一次。 */
+ if (slotRetry !== null || dead || paused || !map.size || !on) return; slotTries++; slotRetry = arm(function () { slotRetry = null; if (dead || lease || !map.size) return; if (ensureSlot()) eachLive(function (r) { if (r.state === "suspended") { r.state = "ready"; post(r, "resume", {}); linkLateJoin(r); } }); }, slotTries > 12 ? 5000 : 250); } function reveal(r) { if (r.layer && r.layer.hasAttribute && r.layer.hasAttribute("hidden")) { try { r.layer.removeAttribute("hidden"); } catch (e) { } } ensureSlot(); } function startInstance(spec) { if (!zuThemeHexId(spec.id) || !zuThemeHexId(spec.nonce)) { fail(spec.themeId, "init_failed"); return; } if (map.has(spec.id)) return; var snap = client.snapshot(), baseLock = snap ? zuThemeLockOf(snap, spec.themeId) : null; var r = { id: spec.id, nonce: spec.nonce, themeId: spec.themeId, lockDigest: spec.lockDigest || null, wantDigest: spec.wantDigest || spec.lockDigest || null, version: spec.version || null, mode: spec.mode, state: "loading", layer: null, firstFrame: false, operationId: spec.operationId || null, token: spec.token || null, base: baseLock ? baseLock.digest : null, sentSettings: "", sentRuntime: "" }; map.set(r.id, r); lastFaults.delete(r.themeId); ping(); if (r.mode === "live") liveIds.set(r.themeId, r.id); var settings = r.mode === "trial" && isObj(spec.settings) ? copy(spec.settings) : settingsFor(r.themeId, snap); var runtime = r.mode === "trial" && isObj(spec.runtime) ? copy(spec.runtime) : runtimeFor(snap); r.sentSettings = JSON.stringify(settings); r.sentRuntime = JSON.stringify(runtime); r.layer = createLayer(r.mode, r.themeId, r.id); post(r, "hello", {});
  post(r, "mount", { mode: r.mode, layer: r.id, settings: settings, runtime: runtime, env: envState(), generation: generation }); } function fail(themeId, code) { lastFaults.set(themeId, { themeId: themeId, code: String(code || "unknown") }); ping(); eachLive(function (r) { if (r.themeId === themeId) destroy(r, "failed"); }); eachTrial(function (r) { if (r.themeId === themeId) destroy(r, "failed"); }); if (!map.size) releaseSlot(); } function syncInstance(r, snap) { var settings = settingsFor(r.themeId, snap), runtime = runtimeFor(snap); if (JSON.stringify(settings) !== r.sentSettings || JSON.stringify(runtime) !== r.sentRuntime) { r.sentSettings = JSON.stringify(settings); r.sentRuntime = JSON.stringify(runtime); post(r, "settings", { settings: settings, runtime: runtime }); } } function promote(r, snap) { if (!edit || edit.themeId === r.themeId) editVer++; /* 草稿已被提交吃掉时也推进：转正后在途提交的失败回执不复活旧草稿 */ if (edit && edit.themeId === r.themeId) edit = null; r.mode = "live"; if (r.layer) r.layer.setAttribute("data-theme-mode", "live"); liveIds.set(r.themeId, r.id); lastFaults.delete(r.themeId); var activeSet = new Set(zuThemeActiveIds(snap || client.snapshot())); eachLive(function (other) { if (other !== r && (other.themeId === r.themeId || !activeSet.has(other.themeId))) destroy(other, "superseded"); }); eachTrial(function (other) { if (other !== r) destroy(other, "superseded"); }, r.operationId); pruneDone(); post(r, "promote", {}); reveal(r); linkLateJoin(r); if (panelOpen && settingsThemeId === r.themeId) sendUi(r); }
  function pruneDone() { var victims = []; map.forEach(function (r) { if (r.mode === "trial" && r.operationId && done.has(r.operationId)) victims.push(r); }); victims.forEach(function (r) { destroy(r, "not_promoted"); if (r.operationId) done.delete(r.operationId); }); } function loadOne(id, want) {
  loading.set(id, want);
@@ -356,7 +437,7 @@
  if (evt.stage === "done" && typeof evt.operationId === "string" && evt.operationId) { if (collect("trial", evt.operationId).length) done.add(evt.operationId);   /* 只给有试用实例的操作记账（预取／已是最新也推 done） */
    /* 同摘要重下（重新下载在用主题、内容未变）：提交不改文档，没有新快照可仲裁——操作 done 即提交成功，当场转正。
     * 试用期间同摘要的快照广播不构成转正依据（见 applySnapshot），否则试用一变成 live 就不再发 theme-ready（2026-12-17 隔离宿主 #22）。 */
-   var snap = client.snapshot(); map.forEach(function (r) { if (r.mode === "trial" && r.operationId === evt.operationId && r.lockDigest === r.base && snap) { var tl = zuThemeLockOf(snap, r.themeId); if (tl && tl.digest === r.lockDigest) { promote(r, snap); syncInstance(r, snap); } } }); } if (evt.stage === "failed" || evt.stage === "cancelled") eachTrial(function (r) { destroy(r, "operation_" + evt.stage); }, evt.operationId); } function stopAll(reason) { all().forEach(function (r) { destroy(r, reason); }); releaseSlot(); } function broadcastEnv() { map.forEach(function (r) { post(r, "env", envStateFor(r)); }); } function workChanged(value) { if (dead) return; var next = typeof value === "boolean" ? value : zuThemeWorkActive(typeof instances === "undefined" ? null : instances); if (next === envBusy) return; envBusy = next; policyRecompute(); if (envTimer !== null || !on) return; envTimer = on(function () { envTimer = null; broadcastEnv(); }, 150); } function sendUi(r) { var snap = client.snapshot(); if (slotEl && typeof slotEl.setAttribute === "function") slotEl.setAttribute("data-zu-theme-slot", r.id);
+   var snap = client.snapshot(); map.forEach(function (r) { if (r.mode === "trial" && r.operationId === evt.operationId && r.lockDigest === r.base && snap) { var tl = zuThemeLockOf(snap, r.themeId); if (tl && tl.digest === r.lockDigest) { promote(r, snap); syncInstance(r, snap); } } }); } if (evt.stage === "failed" || evt.stage === "cancelled") eachTrial(function (r) { destroy(r, "operation_" + evt.stage); }, evt.operationId); } function stopAll(reason) { all().forEach(function (r) { destroy(r, reason); }); releaseSlot(); } function broadcastEnv() { if (paused) { envDirty = true; return; }   /* 隐藏期合并到恢复一次（IF-R2.0 §5） */ map.forEach(function (r) { post(r, "env", envStateFor(r)); }); } function workChanged(value) { if (dead) return; var next = typeof value === "boolean" ? value : zuThemeWorkActive(typeof instances === "undefined" ? null : instances); if (next === envBusy) return; envBusy = next; policyRecompute(); if (paused) { envDirty = true; return; }   /* 隐藏期 env 进缓存、不排去抖定时器 */ if (envTimer !== null || !on) return; envTimer = arm(function () { envTimer = null; broadcastEnv(); }, 150); } function sendUi(r) { var snap = client.snapshot(); if (slotEl && typeof slotEl.setAttribute === "function") slotEl.setAttribute("data-zu-theme-slot", r.id);
  /* 表单必须立刻可见：统计往返主进程要一个取件节拍（聚焦 1 s／失焦 5 s）——让 ui 等它，开面板后槽位要空 1–5 s
      * （2026-12-17 隔离宿主截图 #25）。先带缓存统计发 ui，查到后发 statsView 只回填数字（包不重建表单、不冲掉在拖的草稿）。 */
  var payload = { slot: r.id, settings: settingsFor(r.themeId, snap), runtime: runtimeFor(snap), open: panelOpen, stats: lastStats || { today: {}, total: {} } }; post(r, "ui", payload);
@@ -378,6 +459,12 @@
   state: !active ? (firstFault ? "failed" : "idle") : active.state, instances: map.size ? all().map(function (r) { return { id: r.id, themeId: r.themeId, mode: r.mode, state: r.state,
     caps: { ai: !!(r.caps && r.caps.ai), events: !!(r.caps && r.caps.events), diag: !!(r.caps && r.caps.diag), link: !!(r.caps && r.caps.link), policy: !!(r.caps && r.caps.policy), weather: !!(r.caps && r.caps.weather) }, version: r.version || null }; }) : [],
   lastFault: firstFault, lastFaults: faults };
+ /* R2（IF-R2.0 §4b）：主世界 Core 自发工作累计——scheduled/fired＝定时器登记/执行（含统计去抖与安全
+  * 看门狗）、ipc＝自发 postMessage 帧（env/event/link/policy/settings/ui/statsView/promote/suspend/
+  * resume/dispose/hello/mount）；draw/layout/workerTicks/audio 恒 0 但不得缺键（Core 不绘制/无 Worker）。
+  * paused＝隐藏硬停标记。其余键形状不变（旧契约测试不红）。 */
+ out.wakes = { scheduled: wakes.scheduled, fired: wakes.fired, draw: 0, layout: 0, workerTicks: 0, audio: 0, ipc: wakes.ipc };
+ out.paused = paused;
  if (polDirty) out.policy = { mode: polMode, level: polLevel, reason: polReason };   /* W2 §C：出现过变化才记（旧契约 status 形状不变） */
  return out; } function dispose() { if (dead) return; /* 热重载（T08）：先向实例世界逐个发 dispose（沿用 destroy 的 reason 口径；包侧收到后自行拆监听、停循环、销毁 Worker），再置 dead——主进程 theme-load 每次新建 instance／nonce，同窗新代并不接管旧实例，不发帧它们就永远无人认领（真机 P1：上一代 FrostRink／Obsidian 幽灵逐次累积）。置 dead 后 post 的 dead 守卫不放宽，旧代不再发任何帧。 */ all().forEach(function (r) { destroy(r, "dispose"); }); dead = true; if (xferTimer !== null && off) { try { off(xferTimer); } catch (e) { } xferTimer = null; } if (envTimer !== null && off) { try { off(envTimer); } catch (e) { } envTimer = null; } if (aiTimer !== null && off) { try { off(aiTimer); } catch (e) { } aiTimer = null; } if (aiExpire !== null && off) { try { off(aiExpire); } catch (e) { } aiExpire = null; } unsubs.forEach(function (u) { try { u(); } catch (e) { } }); unsubs = [];
  /* 解绑桥监听、释放槽位（图层已随上方 destroy 逐个拆除）；未落盘的统计增量先冲刷。 */
@@ -393,6 +480,6 @@
   * batteryProbe 的 dead 短路保证根本没挂过监听）。 */
  unsubs.push(function () { if (!bat) return; try { bat.removeEventListener("levelchange", onBatEvent); } catch (e) { } try { bat.removeEventListener("chargingchange", onBatEvent); } catch (e) { } });
  try { policyRecompute(); } catch (e) { } linkPrev = linkOn();
- try { applySnapshot(); } catch (e) { /* initial snapshot failure waits for the next broadcast */ } var statistics = opts.statistics; if (!statistics && typeof zuThemeStatsQueue === "function") { try { statistics = zuThemeStatsQueue(client, opts.crypto || win.crypto, null, { setTimeout: on || function (fn) { fn(); }, clearTimeout: off || function () { } }); } catch (e) { statistics = null; } }
+ try { applySnapshot(); } catch (e) { /* initial snapshot failure waits for the next broadcast */ } var statistics = opts.statistics; if (!statistics && typeof zuThemeStatsQueue === "function") { try { statistics = zuThemeStatsQueue(client, opts.crypto || win.crypto, null, { setTimeout: on ? function (fn, ms) { return arm(fn, ms); } : function (fn) { fn(); }, clearTimeout: off || function () { } }); } catch (e) { statistics = null; } }
  function retry(themeId) { if (dead || !current()) return false; if (themeId ? live(themeId) : live()) return false; try { applySnapshot(); } catch (e) { return false; } return true; }
  return { status: status, drops: function () { return Object.assign({}, drops); }, statistics: statistics, workChanged: workChanged, aiUpdate: aiUpdate, themeEvent: themeEvent, openSettings: openSettings, closeSettings: function () { openSettings(null); }, applySettingsEdit: applySettingsEdit, discardEdit: function (themeId) { if (dead) return; var all = themeId === undefined || themeId === null; if (!edit || all || edit.themeId === themeId) editVer++; /* 草稿已被提交吃掉时也要推进：在途提交的失败回执据此不复活已还原的草稿 */ if (edit && (all || edit.themeId === themeId)) edit = null; }, watch: function (fn) { watcher = fn || null; }, retry: retry, policyChanged: policyChanged, dispose: dispose }; }
