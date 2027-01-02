@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request   # noqa: 仅 fetch_live_catalog/_open_live 的发布门联网（dry-run --live）与逐跳门处理器定义用
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -1169,11 +1170,78 @@ def state_digest_for(sequence, state_dir):
         return None
 
 
+def _split_https_url(url):
+    """与客户端下载器同口径的 https URL 解析（src/domain-theme.cjs 的 pUrl）：无 userinfo、无 IPv6 字面量、
+    主机 [A-Za-z0-9.-]{1,255}、端口缺省 443 且 ∈ [1,65535]。返回 (host, port)；不合规返回 None。"""
+    m = re.match(r"^https://([^/?#]+)(?:[/?#]|$)", str(url or ""))
+    if not m:
+        return None
+    authority = m.group(1)
+    if "@" in authority or authority.startswith("["):
+        return None
+    i = authority.rfind(":")
+    host = authority if i < 0 else authority[:i]
+    ps = "" if i < 0 else authority[i + 1:]
+    if not re.match(r"^[A-Za-z0-9.-]{1,255}$", host):
+        return None
+    if ps == "":
+        return host, 443
+    if not ps.isdigit() or len(ps) > 5:
+        return None
+    port = int(ps)
+    return (host, port) if 0 < port < 65536 else None
+
+
+def _hop_allowed(url, src_host, src_port, redirect_hosts):
+    """specs §5 规则 1 的单跳判定（客户端 domain-theme 下载器同口径）：https、无 userinfo/IPv6、
+    端口＝源 URL 的端口、主机 ∈ {源主机} ∪ 该源 redirectHosts。放行返回 None；违规抛 unsafe_redirect。
+    白名单只来自信任根声明（不扩白名单）；错误信息只带主机名（不记录带时效的完整跳转地址）。"""
+    got = _split_https_url(url)
+    if got is None:
+        raise ThemePkgError("unsafe_redirect", "跳转目标非 https 或主机/端口不合规（主机名略）")
+    host, port = got
+    allowed = {str(src_host).lower()}
+    allowed.update(str(h).lower() for h in (redirect_hosts or []) if isinstance(h, str))
+    if port != src_port:
+        raise ThemePkgError("unsafe_redirect", "跳转端口 %d ≠ 源端口 %d" % (port, src_port))
+    if host.lower() not in allowed:
+        raise ThemePkgError("unsafe_redirect", "跳转主机不在许可列表：%s" % host)
+    return None
+
+
+class _LiveRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """urlopen 的重定向逐跳门（§5 规则 1）：每跳过 _hop_allowed，至多 3 跳（客户端同口径）。
+    违规抛 ThemePkgError——fetch_live_catalog 原样透传（不得吞成 offline：错误原因要如实区分）。"""
+
+    max_hops = 3
+
+    def __init__(self, src_host, src_port, redirect_hosts):
+        self.src_host = src_host
+        self.src_port = src_port
+        self.redirect_hosts = redirect_hosts or ()
+        self.hops = 0
+
+    def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+        self.hops += 1
+        if self.hops > self.max_hops:
+            raise ThemePkgError("unsafe_redirect", "重定向超过 %d 跳" % self.max_hops)
+        _hop_allowed(newurl, self.src_host, self.src_port, self.redirect_hosts)
+        return super().redirect_request(req, fp, code, msg, hdrs, newurl)
+
+
+def _open_live(handler, url, timeout):
+    """唯一联网点（仅 dry-run --live 经 fetch_live_catalog 到此；就地定义使其可 grep、可注入测试桩）。
+    opener 只装 _LiveRedirectHandler 一道逐跳门（默认 opener 的其他 handler 不参与）。"""
+    return urllib.request.build_opener(handler).open(url, timeout=timeout)
+
+
 def fetch_live_catalog(trust):
     """发布门（§4.2）：拉线上现役清单原始字节，返回 (raw, url)。URL 取信任根第一个目录源的 catalog 模板并
-    替换 <channel>。本文件唯一联网点（仅 dry-run --live 调用）；任何失败（网络、非 https、超长、坏 JSON）
-    都抛 ThemePkgError——调用方 fail closed，不带病发布。"""
-    import urllib.request   # noqa: 唯一联网点，就地导入使其可 grep
+    替换 <channel>。本文件唯一联网点在 _open_live（仅 dry-run --live 调用）；任何失败（网络、非 https、
+    逐跳违规、超长、坏 JSON）都抛 ThemePkgError——调用方 fail closed，不带病发布。
+    逐跳校验（06 额外审查项）：urllib 的默认 opener 会跟随任意跳转，这里改用装了 _LiveRedirectHandler 的
+    opener——每跳 https＋许可主机＋端口恒等＋≤3 跳，与客户端下载器同规则；回执 url 恒为信任根模板 URL，
+    不记录带时效的跳转地址。"""
     template = None
     for s in trust.get("sources") or []:
         if isinstance(s, dict) and isinstance(s.get("catalog"), str) and s["catalog"]:
@@ -1182,12 +1250,18 @@ def fetch_live_catalog(trust):
     if not template:
         raise ThemePkgError("channel_unconfigured", "信任根没有目录源 URL")
     url = template.replace("<channel>", str(trust.get("channel") or "stable"))
-    if not url.startswith("https://"):
-        raise ThemePkgError("unsafe_redirect", "目录源非 https：%s" % url)
+    got = _split_https_url(url)
+    if got is None:
+        raise ThemePkgError("unsafe_redirect", "目录源非 https 或主机/端口不合规（主机名略）")
+    src_host, src_port = got
+    src = next((s for s in trust.get("sources") or [] if isinstance(s, dict) and s.get("catalog") == template), {})
+    handler = _LiveRedirectHandler(src_host, src_port, src.get("redirectHosts"))
     try:
-        with urllib.request.urlopen(url, timeout=15) as resp:
+        with _open_live(handler, url, 15) as resp:
             raw = resp.read(CATALOG_MAX_BYTES + 1)
-    except Exception as exc:   # noqa: 网络/HTTP/重定向一律归并为发布门失败
+    except ThemePkgError:
+        raise
+    except Exception as exc:   # noqa: 网络/HTTP 类失败一律归并为发布门失败（offline）
         raise ThemePkgError("offline", "拉取失败：%s" % exc)
     if len(raw) > CATALOG_MAX_BYTES:
         raise ThemePkgError("too_large", "线上清单 %d B > 上限 %d B" % (len(raw), CATALOG_MAX_BYTES))
