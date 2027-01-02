@@ -12,6 +12,11 @@
   var ZU_RC_THEME_S = null;            /* 采样会话（null＝没在采样：页签不在前台或浮层已关） */
   var ZU_RC_THEME_MAX_GAP_MS = 3000;   /* 两拍差分的最大间隔：超过它（失败退避恢复、长暂停后首拍）的差分是无意义旧数据——只重建基线，派生量显示「—」 */
   var ZU_RC_THEME_MAX_INSTANCES = 8;   /* 单次请求的实例条目上限（IF §3.2：≤8 项） */
+  /* R2 W1-A05（IF-R2.0 §5）：自持文档隐藏门——不依赖兄弟分片的 zuRcTipDocHidden（缺席／旧代同窗也自门）；
+   * 多窗口语义＝每个窗口读自己的 document：各自停、各自恢复（最后一个后台实例不承担他窗的周期同步）。 */
+  function zuRcThemeDocHidden() {
+    try { return typeof document !== "undefined" && !!document && (document.hidden === true || document.visibilityState === "hidden"); } catch (e) { return false; }
+  }
   function zuRcThemeEnter() {
     if (ZU_RC_THEME_S) return;
     ZU_RC_THEME_S = { inflight: false, seq: 0, dog: 0, fails: 0, lastAt: 0, diag: null, err: null, fps: null, cost: null, upRate: null, upBytes: null, rows: {}, wl: [] };
@@ -27,7 +32,10 @@
   }
   function zuRcThemeVisibility() {
     var s = ZU_RC_THEME_S;
-    if (!s || !zuRcTipDocHidden()) return;
+    if (!s) return;
+    /* 隐藏判定自持（IF-R2.0 §5）：兄弟助手缺席时读自身文档；可见沿不动作（心跳恢复续采） */
+    var hidden = (typeof zuRcTipDocHidden === "function" && zuRcTipDocHidden()) || zuRcThemeDocHidden();
+    if (!hidden) return;
     if (s.dog) clearTimeout(s.dog);
     s.seq++;
     s.inflight = false;
@@ -85,8 +93,10 @@
     var s = ZU_RC_THEME_S, snap = null, sess = null, seq, wl;
     if (!s || s.inflight) return;
     if (typeof zuThemeClient === "undefined" || !zuThemeClient || (typeof stale === "function" && stale())) return;
-    /* 规则 21：文档隐藏时不发。心跳本就只在可见时调，这里再挡一道——经 API 在隐藏期进页签时首拍也不发（切回可见后由心跳续上） */
+    /* 规则 21：文档隐藏时不发。心跳本就只在可见时调，这里再挡一道——经 API 在隐藏期进页签时首拍也不发（切回可见后由心跳续上）。
+     * R2：自持门读本窗口 document（IF-R2.0 §5），兄弟分片助手缺席时同样硬停。 */
     if (typeof zuRcTipDocHidden === "function" && zuRcTipDocHidden()) return;
+    if (zuRcThemeDocHidden()) return;
     if (s.lastAt && Date.now() - s.lastAt < (s.fails >= 2 ? ZU_RC_THEME_FAIL_MS : ZU_RC_THEME_POLL_MS)) return;
     try { snap = zuThemeClient.snapshot(); sess = zuRcThemeSessionStatus(); } catch (e) { return; }
     /* 原生主题与已失败的会话：隔离世界里没有在跑的包，不发请求（原生用户全程零读取） */
