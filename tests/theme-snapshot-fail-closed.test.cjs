@@ -188,3 +188,17 @@ test("试用：受理后到 trial() 这一刻配置读不出 → 操作 io_error
   assert.equal(s.settings().weatherScene, "storm");
   assert.equal(readSnap(s.memfs), null, "恢复随提交落盘成功后删快照");
 });
+
+test("启动自愈：文档可读但该主题没有设置键——快照照旧按「状态已前进」回收（失败关闭只挡「读不出」，不过度保护）", async (t) => {
+  const s = setup(t);
+  await seedWithSnapshot(s);
+  assert.equal(readSnap(s.memfs).settings.density, 500, "前提：快照在盘");
+  /* 对照：文档可读、现用设置＝快照投影（该主题有设置键）→ 恢复源，健康态自愈保留 */
+  s.mk();
+  assert.equal(readSnap(s.memfs).settings.density, 500, "该主题有设置：恢复源保留");
+  /* 文档可读、settings 是普通对象但没有该主题的键（该主题从未落过设置）：cur 折成 null → 每份快照都算「状态已前进」→ 回收 */
+  const noKey = Object.assign({}, s.store, { get: (...a) => { const r = s.store.get(...a); return r.ok ? { ok: true, doc: Object.assign({}, r.doc, { settings: {} }) } : r; } });
+  s.mk({ themeStore: noKey });
+  assert.equal(s.memfs.readdirSync(SNAP_DIR).length, 0, "该主题无设置键：快照按状态已前进回收");
+  assert.equal(readSnap(s.memfs), null);
+});

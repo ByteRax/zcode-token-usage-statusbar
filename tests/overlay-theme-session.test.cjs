@@ -628,6 +628,103 @@ test("applySettingsEdit reports through done; a failed save keeps the draft for 
   assert.equal(h.session.applySettingsEdit(), false, "成功后不再有待提交草稿");
 });
 
+/* 失败回执复活草稿的前提（2027-01-01 复审）：草稿被提交吃掉之后，「应用」的回执还在途时用户可能已经还原／关面板／换主题，
+ * 或者已经改出了新草稿、又点了一次「应用」。回执失败时无条件把旧草稿放回会话，此后点 ✕ 就会把它落盘（与「未保存的改动
+ * 已丢弃」相反），换主题后甚至会写进别的主题的弹框。上下文没变时照旧放回，供「应用」重试。 */
+const DRAFT_INST = "aaaa0000aaaa0000aaaa0000aaaa0000", DRAFT_NONCE = "bbbb1110bbbb1110bbbb1110bbbb1110";
+function draftSetup() {
+  const h = sessionHarness({ doc: docV2({ activeThemeId: "snowtale", lock: { themeId: "snowtale", digest: "d1" }, settings: { snowtale: { density: 100 } } }) });
+  mountReplies(h.client, h.world);
+  h.session.openSettings(h.world.document.createElement("div"), "snowtale");
+  h.edit = (density) => h.world.receive({ __raxTheme: DRAFT_NONCE, dir: "pkg", instance: DRAFT_INST, type: "edit", settings: { density }, valid: true });
+  h.applies = () => h.client.requests.filter((r) => r.action === "theme-apply");
+  h.sent = (i) => JSON.parse(JSON.stringify(h.applies()[i].payload.candidate.settings.snowtale));
+  h.edit(640);
+  return h;
+}
+
+test("applySettingsEdit 失败回执：草稿已被「还原」作废 → 不复活（再点 ✕ 不落盘）；回执照常经 done 报出", () => {
+  const h = draftSetup();
+  let got = null;
+  assert.equal(h.session.applySettingsEdit((r) => { got = r; }), true, "有草稿：提交");
+  h.raw.discardEdit("snowtale");
+  h.applies()[0].done({ ok: false, error: "revision_conflict" });
+  assert.equal(got && got.ok, false, "失败回执照常报出（中心亮错误行）");
+  assert.equal(got && got.error, "revision_conflict");
+  assert.equal(h.session.applySettingsEdit(), false, "已还原的草稿不被失败回执复活：再点 ✕ 不落盘");
+});
+
+test("applySettingsEdit 失败回执：面板已关 → 不复活", () => {
+  const h = draftSetup();
+  h.session.applySettingsEdit();
+  h.session.closeSettings();
+  h.applies()[0].done({ ok: false, error: "io_error" });
+  assert.equal(h.session.applySettingsEdit(), false, "面板已关：失败回执不留下待提交草稿");
+});
+
+test("applySettingsEdit 失败回执：已换主题 → 旧主题草稿不复活（否则在新主题弹框点 ✕ 会写进旧草稿）", () => {
+  const h = draftSetup();
+  h.session.applySettingsEdit();
+  h.session.openSettings(h.world.document.createElement("div"), "frostrink");
+  h.applies()[0].done({ ok: false, error: "io_error" });
+  assert.equal(h.session.applySettingsEdit(), false, "换主题：旧主题草稿不复活");
+});
+
+test("applySettingsEdit 失败回执：在途期间来了更新的草稿 → 不盖掉新草稿，重试提交的是新值", () => {
+  const h = draftSetup();
+  h.session.applySettingsEdit();
+  h.edit(700);
+  h.applies()[0].done({ ok: false, error: "io_error" });
+  assert.equal(h.session.applySettingsEdit(), true, "更新的草稿仍在");
+  assert.deepEqual(h.sent(1), { density: 700 }, "重试提交的是新草稿，不是被失败回执盖回的旧值");
+});
+
+test("applySettingsEdit 失败回执：更晚的提交在途 → 早一笔失败不复活（晚一笔成功后不留旧草稿）", () => {
+  const h = draftSetup();
+  h.session.applySettingsEdit();
+  h.edit(700);
+  h.session.applySettingsEdit();
+  h.applies()[0].done({ ok: false, error: "io_error" });
+  assert.equal(h.session.applySettingsEdit(), false, "早一笔失败：草稿不复活（晚一笔仍在途）");
+  h.applies()[1].done({ ok: true });
+  assert.equal(h.session.applySettingsEdit(), false, "晚一笔成功后没有待提交草稿");
+});
+
+test("applySettingsEdit 失败回执：上下文未变（同主题重开不算作废、无新草稿）→ 照旧放回草稿供「应用」重试", () => {
+  const h = draftSetup();
+  h.session.openSettings(h.world.document.createElement("div"), "snowtale");
+  h.session.applySettingsEdit();
+  h.applies()[0].done({ ok: false, error: "io_error" });
+  assert.equal(h.session.applySettingsEdit(), true, "上下文未变：失败保留草稿供重试");
+  assert.deepEqual(h.sent(1), { density: 640 });
+});
+
+test("applySettingsEdit 失败回执：提交在途时同主题试用转正（草稿随转正作废）→ 不复活", () => {
+  const h = draftSetup();
+  h.session.applySettingsEdit();
+  /* 试用实例首帧 → theme-ready；done 后快照切到新锁 → 转正（promote 清同主题草稿，草稿已被提交吃掉时同样算作废） */
+  h.client.emit({ type: "trial", operationId: "op-p", themeId: "snowtale", lockDigest: "d2", instance: "cccc2222cccc2222cccc2222cccc2222", nonce: "dddd3333dddd3333dddd3333dddd3333",
+    token: "tok-p", settings: {}, runtime: { quality: "adaptive" } });
+  h.world.receive({ __raxTheme: "dddd3333dddd3333dddd3333dddd3333dddd3333", dir: "pkg", instance: "cccc2222cccc2222cccc2222cccc2222", type: "firstFrame", t: 2 });
+  h.client.emit({ type: "progress", operationId: "op-p", themeId: "snowtale", intent: "apply", seq: 4, stage: "done" });
+  h.client.publish(docV2({ revision: 2, activeThemeId: "snowtale", lock: { themeId: "snowtale", digest: "d2" }, settings: { snowtale: { density: 100 } } }));
+  assert.equal(h.world.posted.filter((m) => m.type === "promote").length, 1, "前提：试用已转正");
+  h.applies()[0].done({ ok: false, error: "io_error" });
+  assert.equal(h.session.applySettingsEdit(), false, "转正作废的草稿不被失败回执复活");
+});
+
+test("applySettingsEdit：主题锁不在时丢弃草稿同样算作废——在途那一笔失败后不把更早的草稿放回", () => {
+  const h = draftSetup();
+  h.session.applySettingsEdit();
+  h.edit(700);
+  h.client.publish(docV2({ revision: 2 }));   /* 锁没了（回到原生）：700 的草稿被丢弃 */
+  assert.equal(h.session.applySettingsEdit(), false, "锁不在：草稿丢弃、不发请求");
+  h.applies()[0].done({ ok: false, error: "io_error" });
+  h.client.publish(docV2({ revision: 3, activeThemeId: "snowtale", lock: { themeId: "snowtale", digest: "d1" }, settings: { snowtale: { density: 100 } } }));
+  assert.equal(h.session.applySettingsEdit(), false, "锁回来后也不落盘更早的 640");
+  assert.equal(h.applies().length, 1, "没有发出第二笔提交");
+});
+
 test("a scene fault is reported once and cleared when the next instance starts (rollback / native reload)", () => {
   const h = sessionHarness({ doc: docV2({ activeThemeId: "snowtale", lock: { themeId: "snowtale", digest: "d1" } }) });
   mountReplies(h.client, h.world);
