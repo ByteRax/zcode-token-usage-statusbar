@@ -69729,7 +69729,7 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v926";   // v925 old → v926 new（Theme Engine 2.1 R2 稳定性专项：主题会话文档隐藏后 Core 零自主唤醒——隐藏边沿原子暂停＋换代令牌，撤销 AI TTL／env 去抖／槽位重试／交接超时／统计去抖定时器，隐藏期 aiUpdate／事件／联动／策略只进缓存不投装饰帧，恢复按到期时间一次回中性、在途企鹅交接隐藏即中止；资源监控主题行隐藏即停心跳；status() 新增 wakes 与 paused 诊断；三包隐藏期硬停随主题包升级；状态条布局与交互不变。#1137 已占 v925）
+    var VERSION = "v926";   // v925 old → v926 new（Theme Engine 2.1 R2 稳定性专项：主题会话文档隐藏后 Core 零自主唤醒——隐藏边沿原子暂停＋换代令牌，撤销 AI TTL／env 去抖／槽位重试／交接超时／统计去抖定时器，隐藏期 aiUpdate／事件／联动／策略只进缓存不投装饰帧，恢复按到期时间一次回中性、在途企鹅交接隐藏即中止；资源监控主题行隐藏即停心跳；status() 新增 wakes 与 paused 诊断；三包隐藏期硬停随主题包升级；状态条布局与交互不变。v925 由 PR 1137 卡顿自适应节流占用）
     
     
     
