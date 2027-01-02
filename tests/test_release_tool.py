@@ -1550,13 +1550,15 @@ print("bounded unclosed notes completed")
 
     def gitcode_stub(self, token_sentinel, *, existing=False, zip_host="gitcode.com", fail=None,
                      anonymous_status=None, token_status=None, fresh_create=False, toctou=False,
-                     post_error=None, foreign_attach=False, foreign_body=False):
+                     post_error=None, foreign_attach=False, foreign_body=False,
+                     malformed_assets=False, foreign_name=False):
         # Fake GitCode API/OBS/download surface; records calls and never touches the network.
         # anonymous_status / token_status: the HTTP status every call without / with a token
         # gets, answered with GitCode's real error body (429 = the anonymous pool is exhausted).
         # fresh_create: POST 创建响应按真实新发布返回——GitCode 新建即带 4 个平台自动源码归档
         # （type=source，v1.5.45 首发 2027-01-03 实测），name／body 回显本次写入的值；
-        # foreign_attach / foreign_body：在 fresh_create 响应里混入一条上传附件／把正文换成别人的；
+        # foreign_attach / foreign_body / malformed_assets / foreign_name：在 fresh_create 响应里混入一条
+        # 上传附件／把正文换成别人的／把 assets 换成非列表／把 name 换成别的；
         # toctou: 两次查询之间同名 Release 出现——GET 恒 404，POST 原样返回既有发布（带附件）；
         # post_error: 仅在 POST 时抛出（创建超时/网络错误），lookup 照常走到。
         state = {"created": [], "puts": [], "release": None, "anonymous": []}
@@ -1614,6 +1616,10 @@ print("bounded unclosed notes completed")
                                                   "browser_download_url": f"https://gitcode.com/{git_repo}/foreign.zip"})
                     created = dict(state["release"], assets=platform_archives, name=payload["name"],
                                    body="someone else's release" if foreign_body else payload["body"])
+                    if malformed_assets:
+                        created["assets"] = {"unexpected": "shape"}
+                    if foreign_name:
+                        created["name"] = "someone-elses-name"
                     return 201, json.dumps(created).encode()
                 return 201, json.dumps(state["release"]).encode()
             if path.endswith("/upload_url") and method == "GET":
@@ -1650,13 +1656,15 @@ print("bounded unclosed notes completed")
     def run_gitcode_publish(self, *, approved=True, existing=False, zip_host="gitcode.com",
                             fail=None, token="SECRET-GITCODE-TOKEN", anonymous_status=None,
                             token_status=None, create_only=False, fresh_create=False,
-                            toctou=False, post_error=None, foreign_attach=False, foreign_body=False):
+                            toctou=False, post_error=None, foreign_attach=False, foreign_body=False,
+                            malformed_assets=False, foreign_name=False):
         sentinel = token
         state, fake_api, fake_put, fake_download = self.gitcode_stub(
             sentinel, existing=existing, zip_host=zip_host, fail=fail,
             anonymous_status=anonymous_status, token_status=token_status,
             fresh_create=fresh_create, toctou=toctou, post_error=post_error,
-            foreign_attach=foreign_attach, foreign_body=foreign_body)
+            foreign_attach=foreign_attach, foreign_body=foreign_body,
+            malformed_assets=malformed_assets, foreign_name=foreign_name)
         self.gitcode_state = state  # readable by tests that expect publish() to raise
         put_patch = mock.patch.object(tool.urllib.request, "urlopen", side_effect=fake_put)
         env = {"GITCODE_TOKEN": token}
@@ -1743,15 +1751,28 @@ print("bounded unclosed notes completed")
 
     def test_gitcode_mirror_create_only_rejects_created_release_carrying_an_uploaded_attachment(self):
         # 新建响应里除平台归档外还有一条上传附件（type=attach）：归属无法确认，一字节都不上传。
-        with self.assertRaisesRegex(tool.ReleaseError, "ownership cannot be established"):
+        with self.assertRaisesRegex(tool.ReleaseError, "already carries uploaded assets"):
             self.run_gitcode_publish(create_only=True, fresh_create=True, foreign_attach=True)
         self.assertEqual(self.gitcode_state["puts"], [])
         self.assertFalse((self.base / "out" / "marketplace-release-gitcode.json").exists())
 
     def test_gitcode_mirror_create_only_rejects_created_release_whose_body_is_not_ours(self):
         # 新建响应只剩平台归档、但正文不是本次写入的说明：视为他人刚建的发布，拒绝上传。
-        with self.assertRaisesRegex(tool.ReleaseError, "ownership cannot be established"):
+        with self.assertRaisesRegex(tool.ReleaseError, "name/body are not ours"):
             self.run_gitcode_publish(create_only=True, fresh_create=True, foreign_body=True)
+        self.assertEqual(self.gitcode_state["puts"], [])
+        self.assertFalse((self.base / "out" / "marketplace-release-gitcode.json").exists())
+
+    def test_gitcode_mirror_create_only_rejects_created_release_whose_name_is_not_the_tag(self):
+        with self.assertRaisesRegex(tool.ReleaseError, "name/body are not ours"):
+            self.run_gitcode_publish(create_only=True, fresh_create=True, foreign_name=True)
+        self.assertEqual(self.gitcode_state["puts"], [])
+        self.assertFalse((self.base / "out" / "marketplace-release-gitcode.json").exists())
+
+    def test_gitcode_mirror_create_only_rejects_created_release_with_malformed_assets(self):
+        # assets 不是列表：归属无法判定，fail-closed 拒绝。
+        with self.assertRaisesRegex(tool.ReleaseError, "malformed asset list"):
+            self.run_gitcode_publish(create_only=True, fresh_create=True, malformed_assets=True)
         self.assertEqual(self.gitcode_state["puts"], [])
         self.assertFalse((self.base / "out" / "marketplace-release-gitcode.json").exists())
 
