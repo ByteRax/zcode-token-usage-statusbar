@@ -157,12 +157,12 @@ Overlay 对 `unsupported` 与旧主进程 `unknown action:…`（inj:4431-4434 �
 
 ### 4.2 已存在活实例
 
-- 同窗口重复 open：宿主标签复用聚焦（tab id 固定 `extension-view:<全局viewId>`，T004 §3），不重建、不清草稿、不丢滚动位置。因此 opened ACK 仍为 `ok:true`（聚焦成功），`ready:true`（页面早已初始化）。
+- 同窗口重复 open：宿主标签复用聚焦（tab id 固定 `extension-view:<全局viewId>`，T004 §3），不重建、不清草稿、不丢滚动位置。因此 opened ACK 仍为 `ok:true`（聚焦成功），`ready:true`（页面早已初始化）。FIX-011 起就绪归属三态：恰一个存活实例时沿用上述判定；多个存活实例且本次没有新实例时归属 `unknown`，按「未确认」记 `ready:false`，不拿任意存活实例代答。
 - Overlay 500ms 合并＋在途复用覆盖高频双击；合并窗外的第二次点击走 §3.4 归并（superseded 旧、新请求聚焦）。
 
 ### 4.3 ready 早于 opened
 
-- tab 复用时页面已 ready 而 `views.open` 尚未 resolve：扩展在 ready 登记命中时直接把 opened ACK 写成 `ready:true`，不等待第二次 ready 事件。
+- tab 复用时页面已 ready 而 `views.open` 尚未 resolve：扩展在 ready 登记命中时直接把 opened ACK 写成 `ready:true`，不等待第二次 ready 事件（同 §4.2 的三态限定：多存活实例且无新实例＝`unknown`→`ready:false`）。
 - 纯新开时序（ready 晚于 opened）：ACK 先 `ready:false` 发出；ready 到达后仅更新扩展内存态与页面内状态，不再改已发出的回执。
 
 ### 4.4 停放与注销
@@ -266,7 +266,7 @@ Overlay 启动 → 槽空时实例首次就绪后只读一次 `market-config-get
 
 | 工具 | 输入 schema 要点 |
 |---|---|
-| `community_settings` | `{expectedRevision, sidebarVisible, leftCollapsed?:boolean, confirmed:true}`（§5.2；T071 起 `leftCollapsed` 可选，缺省＝保持原值） |
+| `community_settings` | `{expectedRevision, sidebarVisible, leftCollapsed?:boolean, confirmed:true}`（§5.2；T071 起 `leftCollapsed` 可选，缺省＝保持原值）或 `{expectedRevision, confirmed:true, patch:{sidebarVisible?:boolean, leftCollapsed?:boolean}}`（FIX-003 字段级形态，恰三键、与顶层字段互斥，§5.2） |
 | `community_login` | `{action:<check|connect|disconnect>, confirmed:true}`；扩展侧固定参数调 `gh`（execFile 不经 shell） |
 | `community_comment` | `{issue:<positiveInt>, body:<1..8000 字符>, confirmed:true}`；正文经后端第二道敏感串闸（命中回 `sensitive`，与话题链同口径，弹幕同此工具） |
 | `community_reaction` | `{issue:<positiveInt> 或 commentId:<positiveInt>, content:"+1", confirmed:true}`（保留为 `community_reaction_add` 的别名，页面实际接线见 §6.2） |
@@ -330,7 +330,7 @@ T047（新话题）、T048（回复·先查再重试）与 T049（编辑器）�
 1. 缓存（按身份隔离，`community-cache` 的身份视图）：不带 `refresh` 时——缓存新鲜 → `source:"cache", fresh:true` 零网络；缓存**过期** → **A1（2026-12-29 参考对齐「短 TTL＋ETag 条件请求」模型）：与 `refresh:true` 同走条件请求链**（`If-None-Match` 锚——304 续新鲜窗回 `unchanged:true`＋缓存数据、200 覆盖、失败回退缓存并带 `degraded`；条目退避窗口内零请求直回缓存降级）；无缓存 → 发网络。缓存键：`list:<state>:<sort>:<page>:<perPage>`、`topic:<n>`、`comments:<n>:<page>:<perPage>:<review 0｜1>`、`activity:<perPage>`、`search:<page>:<perPage>:<摘要>`、`counts`（例外：community_counts 无 refresh 语义——TTL 内回缓存，TTL 过期后同一无参调用自然重取并覆盖）。
 2. `refresh:true` 发网络（TTL 内的缓存不作废，只在成功后覆盖）。失败且缓存里有数据 → `ok:true`＋`source:"cache", fresh:false`＋`degraded`（保留缓存并显示恢复时间）；失败且无缓存 → `{ok:false, …}`。
 2b. **A2 写后失效（2026-12-29 参考对齐 `invalidateLoungeCachesAfterWrite`）**：写工具成功后按当前身份作用域定向失效（`community-cache` 按键前缀失效 `invalidatePrefix`；失败写不失效；缓存缺席静默跳过，绝不影响写回执）——建话题 → `list:*`＋`counts`＋`mine:created:*`；对帖 n 的评论 → `comments:<n>:*`＋`topic:<n>`＋`list:*`＋`mine:commented:*`；编辑本人评论 → 全部已缓存 `comments:*`／`topic:*`＋`list:*`＋`mine:commented:*`（只有评论 id 不知所属帖号，过量失效只是下一次读多一次回源）；删除本人评论 → 同编辑口径；表情增删 → 已知帖号 `comments:<n>:*`＋`topic:<n>`＋`list:*`，仅评论 id 时按全部 `comments:*`／`topic:*`＋`list:*`。
-3. 成功形状：列表／动态／搜索 `{ok:true, source, fresh, fetchedAt(ISO), rateLimit, page, perPage, hasNext, totalPages:number|null, stoppedEarly, deduped, truncated, prLookupsTruncated, items}`（搜索另有 `q, kind, totalCount, incompleteResults`；动态另有 `limit`）；详情 `{…, topic, links, comments?}`；评论 `{…, issue, items, review:{items,page,hasNext}|null}`。`items[]` 条目在模块归一字段之上追加 `kind:"issue"｜"pull"`、`status:"open"｜"closed"｜"merged"｜"unknown"`、`merged:boolean|null`（merged_at 非空 → merged；closed 不等于 merged）。缓存命中时 `fetchedAt` 是原写入时刻，`rateLimit` 不缓存。**C02（2026-12-29 参考对齐 `authExpiredDegraded`）**：带令牌读遇 401 → `onTokenRejected` 照旧 + 当次以匿名重发恰一次，重发成功的数据照常返回且回包顶层带 `authExpired:true`（与 `rateLimit` 同级；页面据此出「凭证已过期」提示，数据可用）。
+3. 成功形状：列表／动态／搜索 `{ok:true, source, fresh, fetchedAt(ISO), rateLimit, page, perPage, hasNext, totalPages:number|null, stoppedEarly, deduped, truncated, prLookupsTruncated, items}`（搜索另有 `q, totalCount, incompleteResults`；动态另有 `limit`）；详情 `{…, topic, links, comments?}`；评论 `{…, issue, items, review:{items,page,hasNext}|null}`。`items[]` 条目在模块归一字段之上追加 `kind:"issue"｜"pull"`、`status:"open"｜"closed"｜"merged"｜"unknown"`、`merged:boolean|null`（merged_at 非空 → merged；closed 不等于 merged）。缓存命中时 `fetchedAt` 是原写入时刻，`rateLimit` 不缓存。**C02（2026-12-29 参考对齐 `authExpiredDegraded`）**：带令牌读遇 401 → `onTokenRejected` 照旧 + 当次以匿名重发恰一次，重发成功的数据照常返回且回包顶层带 `authExpired:true`（与 `rateLimit` 同级；页面据此出「凭证已过期」提示，数据可用）。
 4. 失败负载：`{ok:false, error, kind, retryable, retryAt?:ISO, retryText?:{zh,en}}`。`kind` 取 `classifyFailure().textKey`（offline｜limited｜permission｜server｜client｜not_found｜bad_json；C02 起 `auth_failed` 独立为 kind `auth`）；`error` 是页面可识别的码：`invalid_input`、`busy`（本地读预算拒绝）、`network`／`timeout`、`rate_limited`、`forbidden`、`auth_expired`（=auth_failed，C02：凭证过期独立码，页面据此出重连入口）、`not_found`、`bad_json`、`server_error`、`response_too_large`、`redirect_rejected`、`cancelled`、`unsupported`（搜索端点未就绪）、`unknown`。**铁律：区分断网与限流只看 `kind`（或 `retryText`），不得看 `error`**——离线退避期的本地拒绝 `error` 恒为 `rate_limited`（T037 冻结口径），工具层已按 kind 归一，但页面文案一律走 kind。`retryText` 的钟面按 `getTimezoneOffset()` 原值计算（T038 口径，勿取负）。
 5. 在途共享：进程级请求池，同键在途只发一次请求；跨实例共享的结果不会因为**别的**实例切帖而被误伤（代次守卫按请求方各自的令牌）。
 6. 代次与车道：每个视图实例（`call.view`）一份读会话，代次按车道分——`list`（焦点＝state＋sort）、`topic`（焦点＝帖号）、`search`（焦点＝state＋搜索词）、`activity`（无焦点）。**只有同车道焦点变化才换代**：切筛选／切帖／换词后，旧焦点的迟到结果回 `cancelled` 且不写缓存；翻页不换代；车道之间互不误伤。页面收到 `cancelled` 静默忽略、不提示。拿不到 `call.view` 时退化为无会话调用（不共享取消语义）。
@@ -339,7 +339,7 @@ T047（新话题）、T048（回复·先查再重试）与 T049（编辑器）�
    **读请求自动鉴权（本节增补，对齐参考项目 `resolveLoungeReadAuth`）**：gh 已登录的读鉴权不依赖「已连接」会话态——读工具入口（`readThrough`，即列表／详情／评论／动态／搜索／我的参与／PR 入口／分段计数／快捷帖核对）与 `community_participation` 会话闸、`community_comment_verify` 服务层连接闸之前，先 `await auth.autoConnect()`：本机 gh 已登录（探测成功）即与手动连接等价置 connected，首笔读就带令牌；**必须在 `cacheKey()`／`cacheScopeFor` 之前落地**，保证带令牌取回的数据落 `user:<login>` 缓存桶。探测复用既有 60 秒新鲜窗（失败不重试风暴）、在途去重（并发首读共享一次探测）、失败回匿名不抛；`disconnect` 置本进程 `autoOff`（读回匿名、不再自动接入，显式连接成功解除，不落盘）；OAuth 记录在场时零 gh 直接接入且读令牌仍归 OAuth 链。`community_status` 恒零 gh（不主动拉起探测）；写路径 confirmed 闸不动。页面侧配套：挂载那次零 gh `community_status` 可能早于自动接入报 guest——首个读工具回包结算后页面若仍是 guest 则补问恰一次 `community_status`（零 gh，经既有身份并入钩子吸收；已是 `user:` 不补问）。
 9. 限流：读写预算分开（读 30 次/分钟突发 10、写 10 次/分钟；突发 10＝2026-12-28 对齐参考，见 §6.2 开头），本地拒绝带 `retryAt`；经 gh 的只读核对与 Reaction 列表消耗读预算。C01（2026-12-29 参考对齐 meter-github-http）：403 且**响应体 message** 命中 `/(?:secondary\s+)?rate\s*limit|abuse\s*detection|api\s*rate\s*limit/i`（GitHub 二级限流／反滥用常不带任何限流头）也按 `rate_limited` 处理——无头时恢复窗取缺省 60s；正文只在该判定内消费，原文绝不进日志与回包。
 
-**搜索客户端契约（community-github `client.searchIssues(input)`，T041 落地；FIX-009 起覆盖 PR）**：输入严格键 `{q, state?:"all"｜"open"｜"closed", kind?:"all"｜"issue"｜"pr"（缺省 all）, page?:1..10, perPage?:25｜50｜100}`；请求 `GET /search/issues`，查询串由客户端常量前置仓库限定（`repo:<固定仓库>`；kind 为 issue／pr 时各追加 ` is:issue`／` is:pr`，all 不附加类型限定符），搜索词只作为一个项追加、不得改写仓库限定（含 `repo:` 的输入一律 `invalid_input` 零请求）；成功 `{ok:true, status, kind, items:[列表摘要同款], page, perPage, totalCount:number|null, incompleteResults:boolean, hasNext:boolean, deduped, etag, rateLimit, fetchedAt}`（条目按仓库 slug＋编号去重，重复计入 `deduped`；PR 状态归一，缺 merged 信息归 unknown 不猜），失败与读链同款结构化错误；搜索接口单独计预算（匿名约 10 次/分钟）。github 测试随 FIX-009 把锁定旧 `is:issue` 默认的断言改为锁新默认（用例数不减），与限流／取消测试一并全绿。
+**搜索客户端契约（community-github `client.searchIssues(input)`，T041 落地；FIX-009 起覆盖 PR）**：输入严格键 `{q, state?:"all"｜"open"｜"closed", kind?:"all"｜"issue"｜"pr"（缺省 all）, page?:1..10, perPage?:25｜50｜100, generation?（第 6 条代次守卫）}`；请求 `GET /search/issues`，查询串由客户端常量前置仓库限定（`repo:<固定仓库>`；kind 为 issue／pr 时各追加 ` is:issue`／` is:pr`，all 不附加类型限定符），搜索词只作为一个项追加、不得改写仓库限定（含 `repo:` 的输入一律 `invalid_input` 零请求）；成功 `{ok:true, status, kind, items:[列表摘要同款], page, perPage, totalCount:number|null, incompleteResults:boolean, hasNext:boolean, deduped, etag, rateLimit, fetchedAt}`（条目按仓库 slug＋编号去重，重复计入 `deduped`；PR 状态归一，缺 merged 信息归 unknown 不猜），失败与读链同款结构化错误；搜索接口单独计预算（匿名约 10 次/分钟）。github 测试随 FIX-009 把锁定旧 `is:issue` 默认的断言改为锁新默认（用例数不减），与限流／取消测试一并全绿。
 
 ---
 
