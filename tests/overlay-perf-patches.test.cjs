@@ -2752,3 +2752,64 @@ test('adaptive 状态随帧样本新鲜度自愈：样本过期时装的层在�
   assert.equal(reads, 0, '未请求 adaptive 的拍不读帧样本');
   assert.notEqual(store.subscribe, origSub);
 });
+
+test('adaptive 状态自愈的代价上限：稳定态 / 未验收 / 缺依赖三种情形下，对账拍都不重跑同步', () => {
+  /* 2027-01-02 变异批：把 zuPatchAdaptiveStatusStale 改成恒 true、去掉它的 null 短路、去掉 zuPatchSync 开头的
+     FRESH_SEEN 复位，上一条用例全绿——三者的后果都是对账拍每拍重跑一遍 zuPatchSync（纯开销，状态照旧正确）。
+     上一条数的是帧样本读取次数，恒 true 时不读样本、由同步里的那一读顶上，恰好也是 1，区分不出。
+     这里改数「同步开头的根属性核对」（每次 zuPatchSync 恰好一次）当同步计数器。 */
+  const countSync = (env) => {
+    const de = env.doc.documentElement;
+    const orig = de.getAttribute;
+    let n = 0;
+    de.getAttribute = function (name) { if (name === 'data-zu-patch-cv') n++; return orig.call(this, name); };
+    return { read: () => n, restore: () => { de.getAttribute = orig; } };
+  };
+  const fresh = () => ({ sampledAt: Date.now(), values: { p95: 40 } });
+  const staleSample = () => ({ sampledAt: Date.now() - 31000, values: { p95: 40 } });
+  const setup = () => {
+    const store = makeStore({ rows: [] });
+    const env = makeEnv({ store, pane: makePane(store), bootParts: ['05-resmon-zz-boot.js'] });
+    env.cfg.thresholds = { warnMs: 50, badMs: 100 };
+    env.cfg.patches.throttle = true;
+    env.cfg.patches.adaptive = true;
+    return env;
+  };
+  // 1) 稳定态：已生效且样本新鲜
+  let env = setup();
+  let boot = env.sb.window.__zuBootTest;
+  env.sample = fresh();
+  boot.syncModules();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'applied');
+  let c = countSync(env);
+  boot.tick(); boot.tick(); boot.tick();
+  assert.equal(c.read(), 0, '稳定态：连续三拍都不重跑同步');
+  c.restore();
+  // 2) 未验收：宿主没登记、没有旁路——adaptive 请求了却到不了 applied，复位后不得再逐拍为它核对
+  env = setup();
+  boot = env.sb.window.__zuBootTest;
+  env.sb.__zusagePluginState = { hostVersion: '0.0.0-gate-test' };
+  env.sb.__zuPatchDevBypass = false;
+  env.sample = fresh();
+  boot.syncModules();
+  assert.notEqual(statusOf(env, 'adaptive').appliedState, 'applied', '前置：未验收时不生效');
+  c = countSync(env);
+  boot.tick(); boot.tick();
+  assert.equal(c.read(), 0, '未验收：对账拍不重跑同步');
+  c.restore();
+  // 3) 缺依赖：throttle 关掉后 adaptive → deferred(needs-throttle)，样本随后过期也不得逐拍重跑
+  env = setup();
+  boot = env.sb.window.__zuBootTest;
+  env.sample = fresh();
+  boot.syncModules();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'applied');
+  env.cfg.patches.throttle = false;
+  boot.syncModules();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'deferred');
+  assert.equal(statusOf(env, 'adaptive').reason, 'needs-throttle');
+  env.sample = staleSample();
+  c = countSync(env);
+  boot.tick(); boot.tick();
+  assert.equal(c.read(), 0, '缺依赖：样本过期也不逐拍重跑同步');
+  c.restore();
+});
