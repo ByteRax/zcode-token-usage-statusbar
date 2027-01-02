@@ -699,6 +699,32 @@ test("applySettingsEdit 失败回执：上下文未变（同主题重开不算�
   assert.deepEqual(h.sent(1), { density: 640 });
 });
 
+test("applySettingsEdit 失败回执：提交在途时同主题试用转正（草稿随转正作废）→ 不复活", () => {
+  const h = draftSetup();
+  h.session.applySettingsEdit();
+  /* 试用实例首帧 → theme-ready；done 后快照切到新锁 → 转正（promote 清同主题草稿，草稿已被提交吃掉时同样算作废） */
+  h.client.emit({ type: "trial", operationId: "op-p", themeId: "snowtale", lockDigest: "d2", instance: "cccc2222cccc2222cccc2222cccc2222", nonce: "dddd3333dddd3333dddd3333dddd3333",
+    token: "tok-p", settings: {}, runtime: { quality: "adaptive" } });
+  h.world.receive({ __raxTheme: "dddd3333dddd3333dddd3333dddd3333dddd3333", dir: "pkg", instance: "cccc2222cccc2222cccc2222cccc2222", type: "firstFrame", t: 2 });
+  h.client.emit({ type: "progress", operationId: "op-p", themeId: "snowtale", intent: "apply", seq: 4, stage: "done" });
+  h.client.publish(docV2({ revision: 2, activeThemeId: "snowtale", lock: { themeId: "snowtale", digest: "d2" }, settings: { snowtale: { density: 100 } } }));
+  assert.equal(h.world.posted.filter((m) => m.type === "promote").length, 1, "前提：试用已转正");
+  h.applies()[0].done({ ok: false, error: "io_error" });
+  assert.equal(h.session.applySettingsEdit(), false, "转正作废的草稿不被失败回执复活");
+});
+
+test("applySettingsEdit：主题锁不在时丢弃草稿同样算作废——在途那一笔失败后不把更早的草稿放回", () => {
+  const h = draftSetup();
+  h.session.applySettingsEdit();
+  h.edit(700);
+  h.client.publish(docV2({ revision: 2 }));   /* 锁没了（回到原生）：700 的草稿被丢弃 */
+  assert.equal(h.session.applySettingsEdit(), false, "锁不在：草稿丢弃、不发请求");
+  h.applies()[0].done({ ok: false, error: "io_error" });
+  h.client.publish(docV2({ revision: 3, activeThemeId: "snowtale", lock: { themeId: "snowtale", digest: "d1" }, settings: { snowtale: { density: 100 } } }));
+  assert.equal(h.session.applySettingsEdit(), false, "锁回来后也不落盘更早的 640");
+  assert.equal(h.applies().length, 1, "没有发出第二笔提交");
+});
+
 test("a scene fault is reported once and cleared when the next instance starts (rollback / native reload)", () => {
   const h = sessionHarness({ doc: docV2({ activeThemeId: "snowtale", lock: { themeId: "snowtale", digest: "d1" } }) });
   mountReplies(h.client, h.world);
