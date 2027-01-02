@@ -1280,26 +1280,86 @@
    return plain(cfg) ? cfg : null;
   } catch (e) { return null; }
  }
+ /* dev-local 生效判定（入口包直连与 schema 取源共用）：dev-local.json 给了本主题的仓库绝对路径，且工作树里包目录与
+  * 05-theme-external.js 都在。themeId 来自锁（已过 tidOk）或 dev-local.json 的键（调用方先过 tidOk，不拿它拼路径）。 */
+ function devLocalPaths(themeId, cfg) {
+  const repo = cfg && typeof cfg[themeId] === "string" ? cfg[themeId] : "";
+  if (!repo || !path.isAbsolute(repo)) return null;
+  const p = { repo, dir: path.join(repo, "src", "theme-pack", themeId), ext: path.join(repo, "src", "overlay", "05-theme-external.js") };
+  p.cfg = path.join(p.dir, "01-config.js");
+  return fs.existsSync(p.dir) && fs.existsSync(p.ext) ? p : null;
+ }
  function devLocalEntry(themeId, version, cat) {
   try {
-   const cfg = devLocalCfg();
-   const repo = cfg && typeof cfg[themeId] === "string" ? cfg[themeId] : "";
-   if (!repo || !path.isAbsolute(repo)) return null;
-   const dir = path.join(repo, "src", "theme-pack", themeId);
-   const ext = path.join(repo, "src", "overlay", "05-theme-external.js");
-   if (!fs.existsSync(dir) || !fs.existsSync(ext)) return null;
-   const parts = [fs.readFileSync(ext, "utf8")];
-   for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".js")).sort()) parts.push(fs.readFileSync(path.join(dir, f), "utf8"));
+   const p = devLocalPaths(themeId, devLocalCfg());
+   if (!p) return null;
+   const parts = [fs.readFileSync(p.ext, "utf8")];
+   for (const f of fs.readdirSync(p.dir).filter((n) => n.endsWith(".js")).sort()) parts.push(fs.readFileSync(path.join(p.dir, f), "utf8"));
    let body = parts.join("\n").replace(/^var PKG_VERSION = "[^"]+";$/m, 'var PKG_VERSION = "' + version + '";');
    /* 工作树里的依赖行可能已前移（如 schema 升版）而本机锁里还是旧号：按锁的清单把 __raxRequire("<id>@…") 对齐到已装版本，
     * 否则引导脚本在「缺包」上抛、实例起不来（2026-12-21 snowtale.schema 1.1.0→1.1.1 真机 init_failed）。 */
-   for (const p of (cat && Array.isArray(cat.packages) ? cat.packages : [])) {
-    if (!p || typeof p.id !== "string" || p.id === themeId || typeof p.version !== "string" || !/^[0-9A-Za-z._-]+$/.test(p.id)) continue;
-    body = body.replace(new RegExp('__raxRequire\\("' + p.id + '@[^"]*"\\)', "g"), '__raxRequire("' + p.id + "@" + p.version + '")');
+   for (const p2 of (cat && Array.isArray(cat.packages) ? cat.packages : [])) {
+    if (!p2 || typeof p2.id !== "string" || p2.id === themeId || typeof p2.version !== "string" || !/^[0-9A-Za-z._-]+$/.test(p2.id)) continue;
+    body = body.replace(new RegExp('__raxRequire\\("' + p2.id + '@[^"]*"\\)', "g"), '__raxRequire("' + p2.id + "@" + p2.version + '")');
    }
-   LOG("theme dev-local override:", themeId + "@" + version, dir);
+   LOG("theme dev-local override:", themeId + "@" + version, p.dir);
    return "(function (__raxRequire, __raxExports) {\n\"use strict\";\n" + body + "\n})";
   } catch (e) { return null; }
+ }
+ /* dev-local 连 schema 一起取源（2027-01-03）：此前只换入口包——包内挂载校验用的是源码自带的 spec（如 2.1 的 36 键），
+  * 主进程却按锁里的旧 schema（33 键）备设置，键数不等即在 mount 处 init_failed（真机 snowtale／frostrink 双挂）。
+  * 源码求值只在窗口隔离世界做（与入口包同一信任面；域不执行 JS）：把工作树 01-config.js 原样交给 themeExec，取
+  * zu*SettingsSpec() 的 JSON 回来，按源码签名（mtime:size）缓存；源码改了下一拍请求重新取。 */
+ const DEV_SPEC_FN = /function (zu[A-Za-z0-9]*SettingsSpec)\s*\(/g;
+ const devSchemas = new Map();   // themeId → { sig, schema|null, at }：schema 为 null＝这个签名还没取到（源码有错／窗口不可用），2 s 内不重试
+ const devLocalSig = (p) => { try { const st = fs.statSync(p.cfg); return st.isFile() ? st.mtimeMs + ":" + st.size : null; } catch (e) { return null; } };   // 与入口包读源同口径（跟链接）：只拿它当缓存签名
+ const devSchemaJson = (text) => { try { const obj = parseThemeJson(text, 65536); return TC.validateSchemaAsset(obj) ? obj : null; } catch (e) { return null; } };
+ /* 请求入口先取一遍：只在 dev-local 配了主题且源码签名变了时才有一次隔离世界往返；往返带上限（250 ms），窗口忙时不拖住
+  * 这次请求——缓存没热起来这一拍照旧用锁里的 schema，下一拍再取（迟到的成功结果照样进缓存）。没有要取的返回 null：
+  * 请求入口不为它多等一拍（动作照旧同步起跑）。 */
+ function warmDevSchemas(wc) {
+  const cfg = wc ? devLocalCfg() : null;
+  if (!cfg) return null;
+  const jobs = [];
+  for (const themeId of Object.keys(cfg)) {
+   const p = tidOk(themeId) ? devLocalPaths(themeId, cfg) : null, sig = p ? devLocalSig(p) : null;
+   if (!sig) { devSchemas.delete(themeId); continue; }
+   const cur = devSchemas.get(themeId);
+   if (cur && cur.sig === sig && (cur.schema || now() - cur.at < 2000)) continue;
+   const st = { sig, schema: null, at: now() };
+   devSchemas.set(themeId, st);
+   jobs.push(devSchemaFetch(wc, themeId, p, st));
+  }
+  for (const t of Array.from(devSchemas.keys())) if (typeof cfg[t] !== "string") devSchemas.delete(t);   // 从 dev-local.json 移除的主题：缓存项随手清
+  return jobs.length ? Promise.all(jobs) : null;
+ }
+ function devSchemaFetch(wc, themeId, p, st) {
+  return new Promise((resolve) => {
+   let src, fn;
+   try {
+    src = fs.readFileSync(p.cfg, "utf8");
+    const fns = new Set();
+    let m; DEV_SPEC_FN.lastIndex = 0;
+    while ((m = DEV_SPEC_FN.exec(src))) fns.add(m[1]);
+    if (fns.size !== 1 || src.length > 262144) throw new Error("spec fn");
+    fn = Array.from(fns)[0];
+   } catch (e) { resolve(null); return; }
+   let timer = null, done = false;
+   const fin = () => { if (done) return; done = true; if (timer !== null) clearTimeout(timer); };
+   timer = opTimeout(() => { fin(); resolve(null); }, 250);
+   Promise.resolve().then(() => themeExec(wc, "(function(){" + src + "\n;return JSON.stringify(" + fn + "());})()", "zusage-theme-devschema-" + themeId))
+    .then((res) => { const obj = res && res.ok && str(res.result) ? devSchemaJson(res.result) : null; if (obj) st.schema = obj; fin(); resolve(obj); }, () => { fin(); resolve(null); });
+  }).then((obj) => { if (!obj && !st.schema) LOG("theme dev-local schema unavailable (using installed schema):", themeId); return obj; });
+ }
+ /* 源码 schema 的采用条件：运行中的 Core 能把现用设置迁到它上面（迁移表覆盖缺键；没有迁移能力时设置本来就过它）。迁不动
+  * 就留锁里的 schema——文档照旧可读、行为同此前（包在挂载处 init_failed），绝不让存量设置被判 corrupt_config。返回 null＝不采用。 */
+ function devSchemaFor(themeId, got) {
+  const cfg = devLocalCfg(), p = cfg ? devLocalPaths(themeId, cfg) : null, st = p ? devSchemas.get(themeId) : null;
+  if (!st || !st.schema || st.sig !== devLocalSig(p)) return null;
+  const v = got && got.ok && plain(got.doc.settings[themeId]) ? got.doc.settings[themeId] : st.schema.defaults;
+  if (!MIG) return typeof TC.validateSettings === "function" && TC.validateSettings(st.schema, v) === true ? st.schema : null;
+  const r = TC.migrateSettings(st.schema, v);
+  return r && r.ok && !r.incompatible ? st.schema : null;
  }
  /* 引导脚本分两段（R08）：BOOT 里的 instance／nonce 每次随机，写进脚本体就让脚本体每次都是新字符串——冷层 vm.Script 的语法校验
   * 永远命中不了 V8 编译缓存（约 1.6 MB 同步编译约 25 ms，占一次载入主线程块的九成；同一字符串第二次编译≈0 ms）。改为先投一段极小
@@ -1307,18 +1367,22 @@
   * 只编译不运行的语法校验＋执行同一份字符串，§8.3 不变）。按窗口串行投递：同一窗口的实载与试用（同锁重下时并存）不能交错，
   * 否则后到的脚本体可能读到另一段 BOOT。 */
  const bootChains = new Map(), bootGen = new Map();   // 投递代际：窗口导航／销毁时前进，两段之间换了文档就不再投脚本体
- function bootScript(lock, cat, theme, lang, tokens, instance, nonce, bufs) {
+ function bootScript(lock, cat, theme, lang, tokens, instance, nonce, bufs, devSch) {
  const boot = { instance, nonce, themeId: lock.themeId, version: lock.version, lockDigest: lock.digest, lang: lang === "en" ? "en" : "zh", tokens };
  const L = ["(function(){", "var BOOT=window.__raxBoot;",
  "if(!BOOT||!/^[0-9a-f]{32}$/.test(String(BOOT.instance))||!/^[0-9a-f]{32}$/.test(String(BOOT.nonce)))throw new Error('rax theme: boot missing');",   // 固定文本里的形状断言：BOOT 段落到旧文档、本段落到新文档时失败关闭
  "var M=Object.create(null);",
  "function __raxRequire(k){var m=M[k];if(!m)throw new Error('rax theme: missing package '+k);return m;}",
  "function __raxRegister(k,f){var e={};f(__raxRequire,e);M[k]=Object.freeze(e);}", "var ENTRY=" + JSON.stringify(theme.entry) + ";"];
+ const devOn = !!devLocalPaths(lock.themeId, devLocalCfg());   // 入口包直连生效中
  for (const key of topo(cat, theme)) {
- const p = cat.packages.find((x) => keyOf(x) === key);
- const devSrc = key === theme.entry ? devLocalEntry(lock.themeId, lock.version, cat) : null;
- const verified = bufs && bufs.get(p.rawSha256);
- L.push("__raxRegister(" + JSON.stringify(key) + "," + (devSrc || (verified || fs.readFileSync(oP(p.rawSha256))).toString("utf8")) + ");");
+  const p = cat.packages.find((x) => keyOf(x) === key);
+  const devSrc = devOn && key === theme.entry ? devLocalEntry(lock.themeId, lock.version, cat) : null;
+  /* 入口包直连时 schema 包同取源码（dev-local 连 schema 一起取源）：devSch＝deliver 这一拍采用的源码 schema；包里 __raxRequire
+   * 拿到的与主进程校验设置的是同一份 */
+  const devSchP = devSch && p && p.id === lock.themeId + ".schema" ? devSch : null;
+  const verified = bufs && bufs.get(p.rawSha256);
+  L.push("__raxRegister(" + JSON.stringify(key) + "," + (devSrc || (devSchP ? SCHEMA_SHELL + JSON.stringify(devSchP) + ";\n})\n" : null) || (verified || fs.readFileSync(oP(p.rawSha256))).toString("utf8")) + ");");
  }
  L.push("var p=__raxRequire(ENTRY).pkg;", "if(!p||typeof p.activate!=='function')throw new Error('rax theme: entry missing pkg.activate');",
  "var inst=p.activate({instance:BOOT.instance,nonce:BOOT.nonce,themeId:BOOT.themeId,version:BOOT.version,lockDigest:BOOT.lockDigest,lang:BOOT.lang,tokens:BOOT.tokens,post:function(m){window.postMessage(m,'*');}});",
@@ -1327,7 +1391,9 @@
  }
  /* gate：两段之间复查（试用操作在此期间被取消就不再投脚本体——包还没 activate，没有实例要收拾） */
  async function deliver(wc, lock, v, lang, tokens, instance, nonce, label, gate) {
- const b = bootScript(lock, v.cat, v.theme, lang, tokens, instance, nonce, v.bufs), key = wc && wc.id, gen = bootGen.get(key) || 0;
+ /* dev-local 采用与否对着读路径同一份文档（getDoc）判定：与同一拍 schemas() 的结论一致，不另读一遍盘 */
+ const devSch = devLocalPaths(lock.themeId, devLocalCfg()) ? devSchemaFor(lock.themeId, getDoc()) : null;
+ const b = bootScript(lock, v.cat, v.theme, lang, tokens, instance, nonce, v.bufs, devSch), key = wc && wc.id, gen = bootGen.get(key) || 0;
  const moved = () => (bootGen.get(key) || 0) !== gen;
  const prev = bootChains.get(key) || Promise.resolve();
  const next = prev.then(async () => {
@@ -1408,8 +1474,10 @@
  function trialSettings(op, doc) {
  const cur = doc.ok && plain(doc.doc.settings[op.themeId]) ? doc.doc.settings[op.themeId] : null;
  const entry = op.lock && Array.isArray(op.lock.packages) ? op.lock.packages.find((p) => p.id === op.themeId + ".schema") : null;
- let schema = null;
- if (entry) { try { const b = op.bufs ? op.bufs.get(entry.rawSha256) : null; schema = schemaOf((b || fs.readFileSync(oP(entry.rawSha256))).toString("utf8")); } catch (e) {} }   // 核对过的字节已在 op.bufs：不再读一遍盘
+ /* dev-local 连 schema 一起取源：源码 schema 采用中时，试用挂载的设置也按它准备——deliver 挂进去的入口包是源码构建（包内 exact
+  * 键集校验），按锁里的旧 schema 降维会在 mount 处 init_failed。采用判定用调用方这一拍的文档。 */
+ let schema = devSchemaFor(op.themeId, doc);
+ if (!schema && entry) { try { const b = op.bufs ? op.bufs.get(entry.rawSha256) : null; schema = schemaOf((b || fs.readFileSync(oP(entry.rawSha256))).toString("utf8")); } catch (e) {} }   // 核对过的字节已在 op.bufs：不再读一遍盘
  /* 审查 B P3：读不到试用锁的 schema 时不能回退 cur（旧代键集会让新包在精确校验处 fault）——回退缺省。
   * 实际到不了这里：试用锁的对象在 §6.1 载入核对阶段已按摘要验过，schema 读不出即 integrity_failed。 */
  if (!schema) return { ok: true, value: (schemas()[op.themeId] || {}).defaults || {} };
@@ -1454,7 +1522,9 @@
  /* schemas() 刚扫过的结果留给同一拍里紧随其后的 scanLocks（列表、回收、卸载都是「读文档→扫锁」）；微任务一出本段同步代码就作废 */
  const keepScan = (sc) => { schScan = sc; Promise.resolve().then(() => { if (schScan === sc) schScan = null; }); return sc; };
  function schemas() {
- const got = rawDoc(), key = (got.ok ? got.doc.revision + ":" + allDocLocks(got.doc).map((l) => l.digest).sort().join(",") : "!") + "|" + ls("locks").filter((n) => /^[0-9a-f]{64}\.json$/.test(n)).sort().join(",");
+ /* 缓存键带上 dev-local 源码 schema 的签名与取到与否：源码改了（或这一拍才取到）结果就变 */
+ const devKeyOf = () => { const cfg = devLocalCfg(); if (!cfg) return ""; return Object.keys(cfg).sort().map((t) => { const p = tidOk(t) ? devLocalPaths(t, cfg) : null, st = p ? devSchemas.get(t) : null; return t + (p ? ":" + devLocalSig(p) + (st && st.schema ? "+" : "-") : ""); }).join(","); };
+ const got = rawDoc(), key = (got.ok ? got.doc.revision + ":" + allDocLocks(got.doc).map((l) => l.digest).sort().join(",") : "!") + "|" + ls("locks").filter((n) => /^[0-9a-f]{64}\.json$/.test(n)).sort().join(",") + "|" + devKeyOf();
  if (key === schKey && schCache) return schCache;
  const out = {}, seen = new Set(), take = (lock) => {
  if (!lock || seen.has(lock.themeId)) return;
@@ -1468,7 +1538,7 @@
    if (devCfg && typeof devCfg[lock.themeId] === "string" && lock.themeId === "frostrink" && obj.fields && obj.fields.scene) {
     obj.fields.scene.values = ["hockey", "fishing", "kite", "skating", "curling", "penguins", "random"];
    }
-   out[lock.themeId] = obj;
+   out[lock.themeId] = devSchemaFor(lock.themeId, got) || obj;   // dev-local 连 schema 一起取源：采用条件见 devSchemaFor，迁不动留锁里的
   }
  } catch (e) {}
  };
@@ -1998,6 +2068,8 @@
  let result;
  try {
  healthSync(false);   // 请求入口看一眼签名：盘上变了就先对齐（采纳别的代写的、或把改坏的修回来）；一次请求里用同一份缓存
+ { let warm = null; if (wc && !draining) { try { warm = warmDevSchemas(wc); } catch (e) {} }   // dev-local 源码 schema 先取到（排水期不排操作定时器：这一代不再取）
+ if (warm) { try { await warm; } catch (e) {} } }
  const fn = plain(req) && str(req.action) ? ACT[req.action] : null;
  result = fn ? await fn(req, wc) : invalid();
  } catch (e) {

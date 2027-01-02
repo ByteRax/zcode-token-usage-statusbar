@@ -162,6 +162,9 @@ resident 四桶、release-inputs/dev-trust 拒绝项、真实 pixi 体积记录�
 
 1. 在仓库外用户数据目录放 `dev-local.json`（如 macOS `~/Library/Application Support/ZCode/raxbox-theme/dev-local.json`），内容为 JSON 映射：`{"frostrink": "<仓库绝对路径>"}`。**严禁**把本机绝对路径写进仓库源码。
 2. `src/domain-theme.cjs` 装载入口包时，若命中 `dev-local.json`，会读取 `src/overlay/05-theme-external.js` + `src/theme-pack/<themeId>/*.js` 并把 `PKG_VERSION` 改写为当前锁版本。
+   - **schema 同样取源码（2026-01-03）**：包内挂载校验用的是源码自带的 spec，此前主进程却按锁里的旧 schema 备设置，源码 schema 比锁新（如 2.1 的 36 键 vs 锁的 33 键）就在 mount 处 `init_failed`。现在请求入口把工作树 `01-config.js` 交给窗口隔离世界求值 `zu*SettingsSpec()`（主进程不执行源码），主进程对该主题设置的读路径、live 挂载、试用挂载与写侧校验一律按这份源码 schema：缺键按契约迁移表哨兵补齐并照常落盘，引导脚本登记的 `<themeId>.schema` 包也是它，新键可写。
+   - 采用条件：运行中的 Core 能把现用设置迁到源码 schema（迁移表覆盖缺键）。迁不动（源码新增了未登记迁移的键，或 `theme-contract.cjs` 冷文件还没重启生效）就回退锁里的 schema，行为同此前（包在挂载处 `init_failed`），存量设置不会被判 `corrupt_config`。
+   - 源码改了下一拍请求重新取（按 `01-config.js` 的 mtime:size 签名缓存）；隔离世界 250 ms 没回来，这一次照常用锁里的 schema，迟到的结果进缓存。取不到的那一拍（保存了坏态、隔离世界没回）读路径按锁里的 schema 走：等于哨兵值的新键会被降级投影临时剥掉，运行中的源码实例可能重挂一次；源码修好下一拍恢复，值不丢（哨兵＝升级前行为，改过的值在降级快照里、重升时恢复）。
 3. 文件监听一律走 `scope.watch`（禁裸 `fs.watch`），去抖后广播 `{ __devBounce: 1, themeId }` → `05-theme-client.js` 路由到 `05-theme-session.js` 的 `window.__zusageThemeDevBounce()`，实现保存即重载当前活动主题实例（约 0.35s）。
 4. **注意生效范围**：未写入 `dev-local.json` 的主题（例如只配了 `frostrink` 时的 `snowtale`）在客户端里仍运行已安装的打包版本，改完源码须重发布或临时加入 `dev-local.json` 才能在客户端直连看到。
 
