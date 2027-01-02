@@ -181,6 +181,20 @@ class BrandIdentityMiniTreeTests(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn("GITHUB_REPOSITORY", done.stdout)
 
+    def test_repo_identity_must_equal_not_contain_the_expected_name(self):
+        """单点常量与目标身份是逐字相等，不是包含：去掉 owner 的仓名、外面再套一层 owner 的全名，
+        都是期望值的子串／超串，也必须红（防把 == 弱化成 in）。"""
+        for tag, value in (("sub", PLUGIN), ("super", "someone-else/" + OLD_REPO)):
+            with self.subTest(tag=tag):
+                root = mini_tree(self.base / ("m6-" + tag), OLD_REPO)
+                write(root, "scripts/repo_identity.py",
+                      f'GITHUB_REPOSITORY = "{value}"\n'
+                      'RELEASES_LATEST_BASE = "https://github.com/" + GITHUB_REPOSITORY + "/releases/latest/download/"\n')
+                git_init(root)
+                done = run_checker(root, OLD_REPO)
+                self.assertEqual(done.returncode, 1, done.stdout[-600:])
+                self.assertIn("GITHUB_REPOSITORY", done.stdout)
+
     def test_residue_new_file_with_other_full_name_is_flagged(self):
         root = mini_tree(self.base / "m7", OLD_REPO)
         write(root, "tests/extra-surface.test.cjs",

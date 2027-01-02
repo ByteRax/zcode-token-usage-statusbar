@@ -282,7 +282,7 @@ T047（新话题）、T048（回复·先查再重试）与 T049（编辑器）�
 
 ### 6.2 工具层接线与读链语义（2026-12-27，T020 落地）
 
-扩展侧 `extension-community.cjs` 注册的视图工具全集恰为 35 件（不含 `community_reaction` 别名；`TOOL_NAMES` 字面 36 键，含 SPEC2 §5 增补的 `community_counts`、2026-12-29 增补的 `community_index`／`community_pr` 与 2027-01-01 增补的 `community_topic_verify`；多一个少一个都由 `tests/extension-community.test.cjs` 钉住）。数据、校验与 gh／https 调用全部在各服务模块，工具层只做入参严格化、限流闸、缓存回退、在途共享、代次丢弃与结果整形；**任何路径不抛**（异常一律收口为 `{ok:false,error:"internal"}`）。所有工具的输入都是严格对象：多余键、错类型、越界一律 `invalid_input` 且零请求。
+扩展侧 `extension-community.cjs` 注册的视图工具全集恰为 35 件（不含 `community_reaction` 别名；测试白名单 `TOOL_NAMES`（定义在 `tests/extension-community.test.cjs`，不是实现里的标识符）字面 36 键，含 SPEC2 §5 增补的 `community_counts`、2026-12-29 增补的 `community_index`／`community_pr` 与 2027-01-01 增补的 `community_topic_verify`；多一个少一个都由 `tests/extension-community.test.cjs` 钉住）。数据、校验与 gh／https 调用全部在各服务模块，工具层只做入参严格化、限流闸、缓存回退、在途共享、代次丢弃与结果整形；**任何路径不抛**（异常一律收口为 `{ok:false,error:"internal"}`）。所有工具的输入都是严格对象：多余键、错类型、越界一律 `invalid_input` 且零请求。
 
 | 工具 | 读／写 | 输入（严格键） | 落点 |
 |---|---|---|---|

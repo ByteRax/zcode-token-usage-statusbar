@@ -188,6 +188,38 @@ test("mirror install journals the transaction before patching, restores after, a
   assert.equal(committed.version, "1.2.0");
   assert.equal(committed.source.url, f.mirrorRelease.archive.browser_download_url);
   assert.equal(readJson(f.stateFile).pendingSync, false);
+  // U2：镜像回退安装成功不是改名迁移证据——不得写入迁移记录（内存状态与落盘状态文件里的 from/to 都必须仍为空）。
+  assert.equal(status.repoMigration ?? null, null);
+  assert.equal(readJson(f.stateFile).repoMigration ?? null, null);
+});
+
+test("the install-time mirror fallback (GitHub download unreachable, same version on the mirror) is not a rename migration (U2)", async (t) => {
+  const f = fixture(t);
+  // 检查走官方 GitHub Release（API 可达、行形状合法）；安装时下载 GitHub 资产网络类失败 → 同版本转官方镜像行重试一次。
+  // 上面那条镜像用例是在检查阶段就选中了镜像行，不经过这一跳；镜像回退成功后写入迁移记录的变异只有这里能杀死。
+  const manifestBody = JSON.stringify(f.mirrorManifest);
+  f.rows = [{ tag_name: "v1.2.0", draft: false, prerelease: false, assets: [
+    { name: f.mirrorManifest.asset.name, state: "uploaded", size: f.mirrorManifest.asset.size,
+      browser_download_url: `https://github.com/${REPOSITORY}/releases/download/v1.2.0/${f.mirrorManifest.asset.name}` },
+    { name: "release-manifest.json", state: "uploaded", size: Buffer.byteLength(manifestBody),
+      browser_download_url: `https://github.com/${REPOSITORY}/releases/download/v1.2.0/release-manifest.json` }] }];
+  f.apiLimited = false;
+  let githubDownloads = 0;
+  const prepare = f.options.prepareRelease;
+  f.options.prepareRelease = async (release) => {
+    if (release.mirror !== true) { githubDownloads += 1; throw new Error("getaddrinfo ENOTFOUND github.com"); }
+    return prepare(release);
+  };
+  f.updater = f.restart();
+  await f.updater.request({ action: "update" });
+  const status = f.updater.status();
+  assert.equal(status.phase, "updated", status.error);
+  assert.equal(status.mirror, true);
+  assert.equal(githubDownloads, 1, "必须真走「GitHub 下载失败 → 同版本转镜像」这一跳");
+  assert.equal(f.installs, 1);
+  // U2：镜像成功只证明镜像可用，不是改名迁移证据——不得写入迁移记录。
+  assert.equal(status.repoMigration ?? null, null);
+  assert.equal(readJson(f.stateFile).repoMigration ?? null, null);
 });
 
 test("crash after the mirror patch leaves a residue that the next check restores, twice idempotently (R01/I18)", async (t) => {
@@ -259,14 +291,44 @@ test("an unreadable or foreign-path journal is kept as evidence and blocks mirro
   await f.updater.request({ action: "update" });
   assertNoInstall(f);                                                  // 阻断镜像写入
   assert.match(f.updater.status().error, /镜像补丁事务/);
-  // 路径逃逸：file 指向别处的事务一律不碰清单、原样保留。
+  // 路径逃逸：file 指向别处的事务一律不碰清单、不碰那个「别处」、原样保留，并阻断镜像写入。
+  // 「别处」必须真实存在、且摘要与 journal 的 patchedSha256 相符：否则「读不到目标」也会让逃逸日志看似被拒，
+  // 路径身份校验被删掉时这条用例照样绿（变异实证）。校验在场时恢复根本不去读那个文件。
+  const elsewhere = path.join(f.runtime, "elsewhere.json");
+  const victim = Buffer.from("bytes a planted journal must never overwrite\n");
+  fs.writeFileSync(elsewhere, victim);
   seedMirrorTx(f);
   const foreign = readJson(f.journalFile);
-  foreign.file = path.join(f.runtime, "elsewhere.json");
+  foreign.file = elsewhere;
+  foreign.patchedSha256 = sha256(victim);                    // 伪装成「目标已被本事务补丁」
+  const planted = Buffer.from("planted original bytes\n");
+  foreign.original = planted.toString("base64");
+  foreign.originalSha256 = sha256(planted);
   writeJson(f.journalFile, foreign);
   await recoverViaCheck(f);
   catalogIs(f, f.mirrorCatalog());
   assert.equal(txPresent(f), true);
+  assert.deepEqual(fs.readFileSync(elsewhere), victim, "路径身份校验必须让恢复不碰 journal 指向的别处文件");
+  f.apiLimited = true;
+  await f.updater.request({ action: "update" });
+  assertNoInstall(f);
+  assert.match(f.updater.status().error, /镜像补丁事务/);
+});
+
+test("a journal whose original bytes disagree with their digest is kept as evidence and never written back (篡改/损坏)", async (t) => {
+  const f = fixture(t);
+  seedMirrorTx(f);
+  const tampered = readJson(f.journalFile);
+  const garbage = Buffer.from("garbage that must never reach the catalog\n");
+  tampered.original = garbage.toString("base64");            // originalSha256 保持原值：摘要与字节不一致
+  writeJson(f.journalFile, tampered);
+  await recoverViaCheck(f);
+  catalogIs(f, f.mirrorCatalog());                            // 清单原样：损坏的日志一个字节都不写回
+  assert.equal(txPresent(f), true);                           // 证据保留
+  f.apiLimited = true;
+  await f.updater.request({ action: "update" });
+  assertNoInstall(f);
+  assert.match(f.updater.status().error, /镜像补丁事务/);
 });
 
 test("recovery defers while the recorded installer pid is alive and fresh (无活跃安装者不恢复)", async (t) => {
@@ -310,6 +372,19 @@ function snapshot(fx) {
     pendingPidSet: !!(state && state.pendingPid),
     runtimeDigests: digests,
     marker: fs.existsSync(markerFile) ? readJson(markerFile).version || "?" : null,
+    migration: !!(state && state.repoMigration && state.repoMigration.to),
+    // 断点时刻盘上的事务日志形状（与首例单元层断言互为备份：那组断言被整体删掉时这里仍守住 journal 契约）。
+    journalShape: (() => {
+      const jf = path.join(fx.runtime, "plugin-mirror-patch.json");
+      if (!fs.existsSync(jf)) return null;
+      const j = readJson(jf);
+      return { schema: j.schema, fileIsCatalog: path.resolve(j.file) === path.resolve(fx.catalogFile),
+        entryName: j.entry && j.entry.name, entryVersion: j.entry && j.entry.version,
+        channelKind: j.channel && j.channel.kind, channelRepository: j.channel && j.channel.repository,
+        originalShaMatches: sha256(Buffer.from(j.original, "base64")) === j.originalSha256,
+        originalShaIsOriginalCatalog: j.originalSha256 === sha256(Buffer.from(JSON.stringify(driverOriginalCatalog()))),
+        patchedShaWellFormed: /^[0-9a-f]{64}$/.test(String(j.patchedSha256)) };
+    })(),
   };
 }
 
@@ -459,6 +534,7 @@ function breakpointTest(stage, variant, expect) {
       const originalCatalog = sha256(JSON.stringify(driverOriginalCatalog()));
       assert.equal(final.catalogSha, originalCatalog);
       assert.equal(final.recordSourceUrl, driverReleases().mirrorRelease.archive.browser_download_url);
+      assert.equal(final.migration, false, "镜像安装不是迁移证据：不得写迁移记录");
     }
   });
 }
@@ -552,6 +628,10 @@ breakpointTest("mirror-journal-written-patch-pending", "mirror", (before, afterF
   if (process.platform !== "win32") assert.equal(before.journalMode & 0o777, 0o600, "journal must be 0600");   // Windows 没有 POSIX 权限位
   const originalCatalog = sha256(JSON.stringify(driverOriginalCatalog()));
   assert.equal(before.catalogSha, originalCatalog, "patch bytes must not have been written yet");
+  // 被杀进程真实落盘的日志必须自洽：目标就是缓存清单、身份是本插件与注册渠道、原件摘要既与字节相符又正是原清单。
+  assert.deepEqual(before.journalShape, { schema: 1, fileIsCatalog: true, entryName: PLUGIN, entryVersion: "1.2.0",
+    channelKind: "release", channelRepository: REPOSITORY, originalShaMatches: true, originalShaIsOriginalCatalog: true,
+    patchedShaWellFormed: true });
   assert.equal(before.installs, 0);
   assert.equal(afterFirst.journal, false, "restart resolves the leftover journal idempotently");
   assert.equal(afterFirst.pendingSync, false);
