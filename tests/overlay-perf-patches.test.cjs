@@ -2870,15 +2870,18 @@ test('帧样本过期界：恰好 30 秒仍算新鲜、多 1ms 即过期，下�
 
 test('生效下限与状态行同源：同一样本形状下两边取同一个数值、同一个过期界', () => {
   /* 2027-01-02 第二轮 B 路：生效点 zuPatchAdaptiveFloor 与状态行共用 zuPatchFrameFresh 与同一段取值提取——
-     「两边分家」（下限只认 values.p95、用别的过期界）此前没有任何用例会红。 */
+     「两边分家」（下限只认 values.p95、用别的过期界）此前没有任何用例会红。每格都顺手改一个签名项逼一次同步：
+     状态行与下限都是对本格样本的现算结果，不继承上一格。 */
   const store = makeStore({ rows: [] });
   const env = makeEnv({ store, pane: makePane(store), bootParts: ['05-resmon-zz-boot.js'] });
   env.cfg.thresholds = { warnMs: 50, badMs: 100 };
   env.cfg.patches.throttle = true;
   env.cfg.patches.adaptive = true;
   const boot = env.sb.window.__zuBootTest;
+  let n = 0;
   const probe = (sample) => {
     env.sample = sample;
+    env.cfg.thresholds = { warnMs: 50 + (n++ % 2) * 10, badMs: 100 };
     boot.syncModules();
     return { st: statusOf(env, 'adaptive').appliedState, floor: boot.floor() };
   };
