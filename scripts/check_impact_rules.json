@@ -602,6 +602,8 @@
         "tests/runtime-lock.test.cjs",
         "tests/stats-pump-hot3.test.cjs",
         "tests/sysmon-electron.test.cjs",
+        "tests/test_data_identity_paths.test.cjs",
+        "tests/theme-core-hidden-regress.test.cjs",
         "tests/usage-detail-e2e.test.cjs"
       ],
       "python_patterns": [
@@ -612,6 +614,7 @@
         "tests/test_check_deps.py",
         "tests/test_check_dev_gate.py",
         "tests/test_check_dev_scope.py",
+        "tests/test_data_identity_paths.py",
         "tests/test_deploy_hot.py",
         "tests/test_fast_gate.py",
         "tests/test_fixture_portability.py",
@@ -624,6 +627,7 @@
         "tests/test_main_gen_sync.py",
         "tests/test_mobile_relay_install.py",
         "tests/test_mobile_relay_patch.py",
+        "tests/test_patch_commit_pending.py",
         "tests/test_pending_asar.py",
         "tests/test_plugin_package.py",
         "tests/test_plugin_runtime.py",
