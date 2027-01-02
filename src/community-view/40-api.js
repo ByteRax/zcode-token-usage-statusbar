@@ -200,6 +200,22 @@
           confirmed: true
         });
       },
+      /* FIX-003 字段级补丁写（契约 §5.2 增补面，给页面各写者声明自己的字段）：fields 只收白名单
+         boolean（sidebarVisible／leftCollapsed），非布尔值不携带（空补丁由服务端 invalid_input
+         零写兜底）；服务端只合并传入字段、其余字段与未知字段原样保留，CAS（expectedRevision）
+         与 confirmed 闸同 settings。冲突回 {ok:false, code:"conflict", current:全字段}——调用方
+         以 current 校准后可按最新快照重放。 */
+      settingsPatch: function (fields, expectedRevision) {
+        var src = fields && typeof fields === "object" && !Array.isArray(fields) ? fields : {};
+        var patch = {};
+        if (src.sidebarVisible === true || src.sidebarVisible === false) patch.sidebarVisible = src.sidebarVisible;
+        if (src.leftCollapsed === true || src.leftCollapsed === false) patch.leftCollapsed = src.leftCollapsed;
+        return zcApiCall("community_settings", {
+          expectedRevision: expectedRevision,
+          confirmed: true,
+          patch: patch
+        });
+      },
       login: function (action) { return zcApiCall("community_login", { action: action, confirmed: true }); },
       /* OAuth 设备码授权（T061，契约 §6.2 增补）：start／disconnect 携带 confirmed（工具层硬闸），
          poll／cancel／status 不需要；sessionId 由扩展侧工具层自持，页面只按动作语义轮询。 */

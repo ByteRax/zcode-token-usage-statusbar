@@ -147,7 +147,10 @@ const SEARCH_RATE = Object.freeze({
   capacity: SEARCH_PER_MINUTE,
   intervalMs: RATE_MINUTE_MS / SEARCH_PER_MINUTE,   /* 6000ms/个 */
 });
-const SEARCH_KEYS = Object.freeze({ q: true, state: true, page: true, perPage: true, generation: true });
+/* FIX-009：搜索类型车道 kind∈all|issue|pr（严格枚举，缺省 all＝话题与 PR 都搜，不附加任何
+ * 类型限定符——修复此前默认硬拼 is:issue 导致全仓搜索永远搜不到 PR）。 */
+const SEARCH_KEYS = Object.freeze({ q: true, state: true, page: true, perPage: true, kind: true, generation: true });
+const SEARCH_KIND_VALUES = Object.freeze(["all", "issue", "pr"]);
 const SEARCH_PATH = "/search/issues";
 const SEARCH_MAX_PAGE = 10;              /* 契约 §6.2：搜索 page 为 positiveInt≤10 */
 const SEARCH_MAX_QUERY_LENGTH = 256;     /* 契约 §6.2：q 去空白后 1..256 */
@@ -421,6 +424,15 @@ function summaryUpdatedAtMs(item) {
   if (!isPlainObject(item) || typeof item.updated_at !== "string") return NaN;
   const time = Date.parse(item.updated_at);
   return Number.isNaN(time) ? NaN : time;
+}
+
+/* 搜索记录的仓库 slug（FIX-009 去重键前半；模块级纯函数）：只解析记录自带 repository_url
+ * （形如 https://api.github.com/repos/<owner>/<name>，GitHub 搜索条目恒带）path 的末两段，
+ * 任何缺失／非串／形状不符一律回空串——不发起任何请求、不猜仓库。 */
+function searchRepoSlugOf(raw) {
+  if (!isPlainObject(raw) || typeof raw.repository_url !== "string") return "";
+  const matched = raw.repository_url.match(/\/repos\/([^/\\?#]+)\/([^/\\?#]+)\/?$/);
+  return matched !== null ? matched[1] + "/" + matched[2] : "";
 }
 
 /* 页间合并（specs/community.md §8「处理页间重复」）：按 number 去重，后页同号记录覆盖前页
@@ -2223,18 +2235,30 @@ function createGithubClient(options) {
     return generationExpired(gen) ? cancelledResult() : result;
   };
 
-  /* 全仓搜索（T041；specs/community-bridge-contract.md §6.2「搜索客户端契约」）：
-   * GET /search/issues，查询串由常量前置仓库限定（repo:<固定仓库> is:issue [state:<s>]），
+  /* 全仓搜索（T041；specs/community-bridge-contract.md §6.2「搜索客户端契约」；FIX-009 起
+   * 覆盖 PR）：
+   * GET /search/issues，查询串由常量前置仓库限定（repo:<固定仓库> [is:issue|is:pr] [state:<s>]），
    * 搜索词只作为一个项追加、经 encodeURIComponent 整体编码（引号/括号/+/＃/@/反斜杠/emoji/CJK
    * 均安全），不改写仓库限定——含 repo: 限定符（SEARCH_REPO_QUALIFIER_RE，与页面同一正则）的
    * 输入一律 invalid_input 零请求、不耗预算；搜索接口走独立 search 预算桶（约 10 次/分钟），
    * 复用 requestInner 既有管线（重定向白名单、大小上限、状态码映射、限流头），公开 request()
-   * 白名单不放宽。输入严格键 {q, state?, page?, perPage?, generation?}：q 去空白后 1..256、
-   * 无控制字符；state ∈ all|open|closed（open/closed 追加 state: 限定符，all 不加）；
-   * page 1..10、perPage ∈ {25,50,100} 缺省 50。响应 {total_count, incomplete_results, items}
-   * 的 items 经 normalizeIssueSummary 归一（删除记录跳过）。成功
-   * {ok:true, status, items, q, page, perPage, totalCount:number|null, incompleteResults:boolean,
-   *  hasNext, totalPages:number|null, etag, rateLimit, fetchedAt}：hasNext 优先 Link 头的 next
+   * 白名单不放宽。输入严格键 {q, kind?, state?, page?, perPage?, generation?}：q 去空白后
+   * 1..256、无控制字符；kind ∈ all|issue|pr，缺省 all——all 不附加类型限定符（话题与 PR 都
+   * 搜，FIX-009 前 默认硬拼 is:issue 致全仓搜索永远搜不到 PR）、issue 追加 is:issue、pr 追加
+   * is:pr；固定仓库限定符永远前置，任何 kind 都不改变搜索范围（服务端权限面不扩大）。
+   * state ∈ all|open|closed（open/closed 追加 state: 限定符，all 不加）；page 1..10、
+   * perPage ∈ {25,50,100} 缺省 50。类型冲突规则（写死、有测）：q 里用户自带的 is:issue／is:pr
+   * 等类型限定符原样透传、不剥不改（剥改＝悄悄改用户意图）；kind 限定符追加在用户词之后，
+   * 与用户限定符冲突（如 kind:"pr" 而 q 带 is:issue，或 q 同时带 is:issue is:pr）时由 GitHub
+   * 的 AND 语义得到空结果集，按普通空结果如实呈现（ok:true、items 空），不当错误更不静默
+   * 改写输入。响应 {total_count, incomplete_results, items}
+   * 的 items 经 normalizeIssueSummary 归一（删除记录跳过），并按「仓库 slug＋帖号」去重——
+   * 同页重复记录保留首见（服务端序＝相关序）、丢弃数计入 deduped；slug 取 raw.repository_url
+   * 的 path 末两段（缺失或非法按空串，等价仅按帖号去重）。PR 状态归一沿用既有纯函数
+   * normalizeState/classifyPull（merged_at 非空→merged；closed 且 merged_at 明确 null→closed；
+   * 字段缺失→unknown 不猜，extension 层 enrich；draft 照原样携带）。成功
+   * {ok:true, status, items, q, kind, page, perPage, totalCount:number|null, incompleteResults:boolean,
+   *  hasNext, totalPages:number|null, deduped:number, etag, rateLimit, fetchedAt}：hasNext 优先 Link 头的 next
    * （本页归一后为空则 false），无 Link 时按 totalCount 兜底（page*perPage < totalCount）；
    * totalPages 优先 Link 的 last，否则按 totalCount 上取整（无 totalCount 为 null）。
    * 失败与读链同款结构化错误（422 全限定符 → http_error/client；坏 JSON → bad_json；
@@ -2251,23 +2275,36 @@ function createGithubClient(options) {
     if (q === "" || q.length > SEARCH_MAX_QUERY_LENGTH) return fail("invalid_input");
     if (/[\u0000-\u001f\u007f]/.test(q)) return fail("invalid_input");
     if (SEARCH_REPO_QUALIFIER_RE.test(q)) return fail("invalid_input");   /* 覆盖 repo 尝试：零请求 */
+    if (input.kind !== undefined && SEARCH_KIND_VALUES.indexOf(input.kind) < 0) return fail("invalid_input");
     if (input.state !== undefined && STATE_VALUES.indexOf(input.state) < 0) return fail("invalid_input");
     if (input.page !== undefined && (!isPositiveInt(input.page) || input.page > SEARCH_MAX_PAGE)) return fail("invalid_input");
     if (input.perPage !== undefined && (typeof input.perPage !== "number" || PER_PAGE_VALUES.indexOf(input.perPage) < 0)) return fail("invalid_input");
+    const kind = input.kind !== undefined ? input.kind : "all";
     const state = input.state !== undefined ? input.state : "all";
     const page = input.page !== undefined ? input.page : 1;
     const perPage = input.perPage !== undefined ? input.perPage : DEFAULT_PER_PAGE;
-    let qualifier = SEARCH_REPO_QUALIFIER + " is:issue";
+    let qualifier = SEARCH_REPO_QUALIFIER;
+    if (kind === "issue" || kind === "pr") qualifier += " is:" + kind;   /* all 不附加——话题与 PR 都搜 */
     if (state === "open" || state === "closed") qualifier += " state:" + state;
     const path = SEARCH_PATH + "?q=" + encodeURIComponent(qualifier + " " + q) +
       "&page=" + page + "&per_page=" + perPage;
     const result = await requestInner({ endpoint: "searchIssues" }, { budget: "search", path: path });
     if (!result.ok || result.notModified) return result;
     if (!isPlainObject(result.data) || !Array.isArray(result.data.items)) return fail("bad_json", result.status);
+    /* 按「仓库 slug＋帖号」去重：首见保留（服务端序＝相关序），后见重复丢弃计入 deduped。
+     * slug 只从记录自带 repository_url 的 path 末两段取（纯解析、零请求）；缺失按空串，
+     * 固定仓库搜索下等价仅按帖号去重，不同仓同号不会被误并。 */
+    const seen = new Map();
     const items = [];
+    let deduped = 0;
     for (const raw of result.data.items) {
       const summary = normalizeIssueSummary(raw);
-      if (summary !== null) items.push(summary);
+      if (summary === null) continue;
+      const slug = searchRepoSlugOf(raw);
+      const dedupKey = slug + "#" + summary.number;
+      if (seen.has(dedupKey)) { deduped += 1; continue; }
+      seen.set(dedupKey, true);
+      items.push(summary);
     }
     const rawTotal = result.data.total_count;
     const totalCount = typeof rawTotal === "number" && Number.isFinite(rawTotal) && rawTotal >= 0 ? rawTotal : null;
@@ -2283,12 +2320,14 @@ function createGithubClient(options) {
       status: result.status,
       items: items,
       q: q,
+      kind: kind,
       page: page,
       perPage: perPage,
       totalCount: totalCount,
       incompleteResults: incompleteResults,
       hasNext: hasNext,
       totalPages: totalPages,
+      deduped: deduped,
       etag: result.headers.etag,
       rateLimit: projectRateLimit(result.headers.rateLimit),
       fetchedAt: new Date(now()).toISOString(),

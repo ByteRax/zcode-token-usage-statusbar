@@ -102,7 +102,7 @@ V4 任一项被外部条件阻塞（无本项目 OAuth Client ID、无图片存�
 
 | 状态 | 唯一写入者 | 位置与同步 |
 |---|---|---|
-| `sidebarVisible`、`revision` | 扩展（`community-preferences.cjs`） | `<dataPath>/community/preferences.json` 原子替换；读返回 `{sidebarVisible:false, revision:0}`；写为 CAS `{expectedRevision, sidebarVisible}`，冲突重读；写失败保留旧值；未知字段兼容；不记录任何账号凭证 |
+| `sidebarVisible`、`revision` | 扩展（`community-preferences.cjs`） | `<dataPath>/community/preferences.json` 原子替换；读返回 `{sidebarVisible:false, revision:0}`；写为 CAS `{expectedRevision, sidebarVisible}` 或字段级 patch `{expectedRevision, confirmed, patch:{sidebarVisible?,leftCollapsed?}}`（只改传入字段，契约 §5.2），冲突重读；写失败保留旧值；未知字段兼容；不记录任何账号凭证 |
 | 导航入口挂载态 | Overlay | 只接收扩展经现有受控桥下发的最小布尔投影与 revision；缺失／损坏／类型错误 → 隐藏；跨窗口只接受更高 revision；恢复默认递增 revision |
 | 草稿 | 扩展（按账号＋仓库＋帖号） | 成功发送才清空；切换账号不串草稿；失败保留 |
 | GitHub 缓存 | 扩展 | 按仓库＋账号隔离，LRU／ETag／schema／过期／原子更新 |
@@ -252,7 +252,7 @@ V4 任一项被外部条件阻塞（无本项目 OAuth Client ID、无图片存�
 - 页面侧（48-filters）：`reload()` 取首页＋余页拼 `ZC_FILTERS.all`；分类／标签／排序（updated／created／comments 降序）／计数全部本地完成（计数不再调 `community_counts`）；`ZC.filters.sync()` 增量并入（unchanged 零重画；reloaded 转重拉）；服务端分页控件撤除，统计改「共 N 条」，索引不完整时提示「仅收录前 N 条」；本地搜索搜全量索引，`repo:` 车道与不完整索引兜底仍走 `community_search`。自动同步触发的整取（索引为空的首取／reloaded 重拉）走静默载入：loading 相位不画骨架，错误卡／已展示列表原地保留。
 
 ### 15.2 自动同步（68-fg-sync＋90-boot）
-可见且首屏结算后每 30 秒 `ZC.filters.sync()`（`setTimeout` 单链，禁 setInterval）；退避 [15,30,60,120,300] 秒 ±10%、第 min(n−1,4) 档、成功复位、`retryAt` 优先；聚焦冷却 5 秒；搜索现场／写入在途跳过；同步有变更 → `community_activity(30)` 刷弹幕池一次；hidden／closed／`data-zc-page-hidden` 零定时器。接口面 `ZC.fgSync = {minIntervalMs(5000), intervalMs(30000), backoffStepsMs, start, stop, stats, clock}`，`stats()` 增 `auto／failedStreak／nextAutoAt／skippedSending`。测试口径：稳态恰 1 枚定时器（既有「零残留定时器」断言一律计入这 1 枚；只验自身语义的用例用 `ZC.fgSync.stop()` 隔离）。
+可见且首屏结算后每 30 秒 `ZC.filters.sync()`（`setTimeout` 单链，禁 setInterval）；退避 [15,30,60,120,300] 秒 ±10%、第 min(n−1,4) 档、成功复位、`retryAt` 优先；聚焦冷却 5 秒；搜索现场／写入在途跳过；同步有变更 → `community_activity(30)` 刷弹幕池一次；hidden／closed／`data-zc-page-hidden` 零定时器。接口面 `ZC.fgSync = {minIntervalMs(5000), intervalMs(30000), backoffStepsMs, start, stop, stats, clock}`，`stats()` 顶层增 `auto／failedStreak／nextAutoAt`，`stats().counts` 增 `skippedSending／skippedPriority`（`skippedPriority`：手动／写后刷新在途时自动拍让位，FIX-007）。测试口径：稳态恰 1 枚定时器（既有「零残留定时器」断言一律计入这 1 枚；只验自身语义的用例用 `ZC.fgSync.stop()` 隔离）。
 
 ### 15.3 提交 PR（72-pr-submit＋21-css-pr-submit；后端 `community_pr`）
 - 页面：工具栏「开新话题」旁「提交 PR」切换钮（两抽屉互斥）；抽屉＝源分支（`owner:branch`，已连接自动带 `login:`）／目标分支（缺省 main）／标题／说明／「自动附带仓库规范 [x] 验收清单」（缺省勾选）／「附加环境信息」（缺省勾选，复用编辑器环境签名拼装）／「立即创建 PR 并同步」／「在浏览器打开 Compare」（常量拼 `compare/{base}...{head}?expand=1`，ref 过白名单；非法时退参考同款常量兜底页 CONTRIBUTING.md）／关闭。校验次序：敏感串 → 标题（3–200）→ 源分支 → 目标分支 → 正文（3–15000）。成功 → toast「已创建 PR #n 并同步到广场」＋`ZC.select(n)`；未连接 → 内联授权条＋冻结快照，授权成功重放恰一次；`reason:"exists"` → 提示已有 PR＋链接；其余失败 → 错误行，Compare 兜底恒可用。

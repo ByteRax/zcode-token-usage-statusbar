@@ -909,12 +909,13 @@ test("搜索真实链路：默认环境走真实 community-github 客户端＋�
   const out = await env.tools.community_search.run({ q: "bug", state: "open", page: 2, perPage: 25 }, env.call(view));
   assert.equal(out.ok, true);
   assert.equal(env.net.calls.length, 1);
-  /* 查询串顺序以 community-github searchIssues 的拼装为准：q（repo 限定 + is:issue + state:open + 搜索词，
-   * 整体 encodeURIComponent）→ page → per_page。 */
+  /* 查询串顺序以 community-github searchIssues 的拼装为准：q（repo 限定 + state:open + 搜索词，
+   * 整体 encodeURIComponent）→ page → per_page。FIX-009 起工具层未传 kind 时客户端缺省
+   * kind=all——不再硬拼 is:issue（旧断言锁的正是全仓搜索搜不到 PR 的缺陷行为）。 */
   assert.equal(
     env.net.calls[0].path,
-    "/search/issues?q=" + encodeURIComponent("repo:ByteRax/zcode-token-usage-statusbar is:issue state:open bug") + "&page=2&per_page=25",
-    "搜索路径逐字符（仓库限定由客户端常量前置）"
+    "/search/issues?q=" + encodeURIComponent("repo:ByteRax/zcode-token-usage-statusbar state:open bug") + "&page=2&per_page=25",
+    "搜索路径逐字符（仓库限定由客户端常量前置，缺省 all 无 is:issue）"
   );
   assert.equal(out.source, "network");
   assert.equal(out.q, "bug", "搜索词去空白后原样带回");

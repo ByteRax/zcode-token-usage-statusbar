@@ -157,12 +157,12 @@ Overlay 对 `unsupported` 与旧主进程 `unknown action:…`（inj:4431-4434 �
 
 ### 4.2 已存在活实例
 
-- 同窗口重复 open：宿主标签复用聚焦（tab id 固定 `extension-view:<全局viewId>`，T004 §3），不重建、不清草稿、不丢滚动位置。因此 opened ACK 仍为 `ok:true`（聚焦成功），`ready:true`（页面早已初始化）。
+- 同窗口重复 open：宿主标签复用聚焦（tab id 固定 `extension-view:<全局viewId>`，T004 §3），不重建、不清草稿、不丢滚动位置。因此 opened ACK 仍为 `ok:true`（聚焦成功），`ready:true`（页面早已初始化）。FIX-011 起就绪归属三态：恰一个存活实例时沿用上述判定；多个存活实例且本次没有新实例时归属 `unknown`，按「未确认」记 `ready:false`，不拿任意存活实例代答。
 - Overlay 500ms 合并＋在途复用覆盖高频双击；合并窗外的第二次点击走 §3.4 归并（superseded 旧、新请求聚焦）。
 
 ### 4.3 ready 早于 opened
 
-- tab 复用时页面已 ready 而 `views.open` 尚未 resolve：扩展在 ready 登记命中时直接把 opened ACK 写成 `ready:true`，不等待第二次 ready 事件。
+- tab 复用时页面已 ready 而 `views.open` 尚未 resolve：扩展在 ready 登记命中时直接把 opened ACK 写成 `ready:true`，不等待第二次 ready 事件（同 §4.2 的三态限定：多存活实例且无新实例＝`unknown`→`ready:false`）。
 - 纯新开时序（ready 晚于 opened）：ACK 先 `ready:false` 发出；ready 到达后仅更新扩展内存态与页面内状态，不再改已发出的回执。
 
 ### 4.4 停放与注销
@@ -194,13 +194,21 @@ Overlay 对 `unsupported` 与旧主进程 `unknown action:…`（inj:4431-4434 �
 { "ok": true, "revision": 1, "sidebarVisible": true, "leftCollapsed": false }
 ```
 
+字段级 patch 形态（FIX-003）：请求恰含三键 `expectedRevision`／`confirmed`／`patch`：
+
+```json
+{ "expectedRevision": 0, "confirmed": true, "patch": { "leftCollapsed": true } }
+```
+
+`patch` 为非空普通对象，键仅 `sidebarVisible`／`leftCollapsed`（值均 boolean）；顶层 `sidebarVisible`／`leftCollapsed` 与 `patch` 互斥（同时出现即 `invalid_input`），空补丁、未知键、危险键、非布尔一律 `invalid_input` 零写；`confirmed` 仍须为 `true`。成功／冲突回包与整对象形态同形；服务端只合并传入字段，未传入字段与未知字段原样保留（防覆盖另一写者已成功的字段）。页面侧两个写者（导航开关、列表折叠）自 FIX-004 起只发各自的字段。「读→合并→改名」临界区由同目录 `.preferences.lock` 跨进程互斥（FIX-014：wx 独占创建＋pid/ts、有界等待、死 pid／超龄接管）。
+
 冲突（当前 revision 大于 expected）：
 
 ```json
 { "ok": false, "error": "conflict", "current": { "sidebarVisible": true, "revision": 3, "leftCollapsed": false } }
 ```
 
-- 冲突后重读，以 `current` 为准回同步 UI（单次 reconcile，不做自动重写循环）。
+- 冲突后重读，以 `current` 为准回同步 UI（单次 reconcile，不做自动重写循环）；页面侧自 FIX-004 起在校准后对仍有效的意图至多重放一次（同字段新意图优先），仍冲突则停。
 - 「恢复默认」动作＝写 `{sidebarVisible:false}` 且同样递增 revision（跨窗口保证旧帧被更高 revision 淘汰）。
 - 写失败保留旧值；不记录任何账号凭证（community.md §6）。
 
@@ -258,7 +266,7 @@ Overlay 启动 → 槽空时实例首次就绪后只读一次 `market-config-get
 
 | 工具 | 输入 schema 要点 |
 |---|---|
-| `community_settings` | `{expectedRevision, sidebarVisible, leftCollapsed?:boolean, confirmed:true}`（§5.2；T071 起 `leftCollapsed` 可选，缺省＝保持原值） |
+| `community_settings` | `{expectedRevision, sidebarVisible, leftCollapsed?:boolean, confirmed:true}`（§5.2；T071 起 `leftCollapsed` 可选，缺省＝保持原值）或 `{expectedRevision, confirmed:true, patch:{sidebarVisible?:boolean, leftCollapsed?:boolean}}`（FIX-003 字段级形态，恰三键、与顶层字段互斥，§5.2） |
 | `community_login` | `{action:<check|connect|disconnect>, confirmed:true}`；扩展侧固定参数调 `gh`（execFile 不经 shell） |
 | `community_comment` | `{issue:<positiveInt>, body:<1..8000 字符>, confirmed:true}`；正文经后端第二道敏感串闸（命中回 `sensitive`，与话题链同口径，弹幕同此工具） |
 | `community_reaction` | `{issue:<positiveInt> 或 commentId:<positiveInt>, content:"+1", confirmed:true}`（保留为 `community_reaction_add` 的别名，页面实际接线见 §6.2） |
@@ -297,7 +305,7 @@ T047（新话题）、T048（回复·先查再重试）与 T049（编辑器）�
 | `community_pr` | 写 | `{head, base, title, body, checklistConfirmed?:boolean, confirmed:true}`（严格键；`base` 空＝`main`） | B-A（2026-12-29 参考对齐参考项目 `submitCommunityPr`）：在固定仓库创建 PR。校验次序（在途／confirmed／连接态之后）：① 标题 `[\r\n\0]` 折空格后 trim、3..200；② head ≤160、不以 `-` 开头、不含 `..` 与空白与反引号／`$`／`|`／`;`／`&`／`<`／`>`／引号／反斜杠、匹配 `^[A-Za-z0-9_.-]+:[A-Za-z0-9_./-]+$` 且冒号两侧非空（owner 不以 `-` 开头／结尾；branch 不以 `-`／`/` 开头、不以 `/` 结尾、不含 `//`）；③ base 空＝`main`、≤80、不以 `-`／`/` 开头、不以 `/` 结尾、不含 `..`／`//`；④ 正文 trim 后 3..15000；⑤ 敏感串第二道（标题／head／base／正文都查，命中回 `sensitive`）；⑥ 检查单：正文已有清单项（`/^\s*-\s*\[[ xX]\]\s+\S/m`）则原样，否则追加 `## Checklist` 三条缺省清单（`checklistConfirmed !== false` 勾 `[x]` 否则 `[ ]`），追加后长度上限放宽 20000。写入照 `community_topic` 写链模式：`ghWrite` 写预算、在途闸（`inFlightType:"pr"`）、请求体 `{title, head, base, body}` 只经 0600 临时文件（`--input`，标题正文绝不进命令行参数）、超时 kill／退出 0 回执不可读 → `unknown_outcome`、写后失效＋索引标脏。成功 `{ok:true, number, html_url, title}`（`html_url` 仅在恰为常量拼装的 `https://github.com/ByteRax/zcode-token-usage-statusbar/pull/<n>` 时给出，否则 null）；422 经一笔只读核对（`GET /pulls?head=<head>&state=open`）定性：命中同 head 开放 PR → `{ok:false, error:"write_failed", reason:"exists", existingNumber, existingUrl}`（URL 由常量＋正整数拼装，绝不取 API 回包字段），未命中 → `write_failed` |
 | `community_counts` | 读 | `{}`（严格空对象，undefined／null 同空对象放行；任何键一律 `invalid_input`） | SPEC2 §5：筛选条分段计数。成功 `{ok:true, source:"network"｜"cache", fresh, counts:{all, issues, prs, open, closed}, fetchedAt, rateLimit}`；取数＝4 笔 `/search/issues`（`q` 只由常量拼装：`repo:<固定仓库> type:issue`｜`type:issue is:open`｜`type:pr`｜`type:pr is:open`，各 `page=1&per_page=1`，串行走 search 预算桶与客户端内部通道——路径逐字白名单，公开 request() 白名单不放宽）读响应体 `total_count`；**2026-12-28 真机定案**：原先读 issues／pulls 列表端点的 `Link: rel="last"` 页码当总数，但 GitHub 的 issues 列表端点在结果集大时只给 `rel="next"`（游标翻页）、不给 `last`，真机计数落成「全部 1／话题 0」，故改读搜索端点；`incomplete_results` 为真或 `total_count` 缺失／非法 → `bad_json` 整体失败；派生 `all=issues+prs`、`open`=issue open＋pr open、`closed=all−open`，负数钳 0。搜索索引有秒级延迟，刚建的帖子可能几秒后才计入（刷新一次即准）。缓存键 `counts`、TTL 取 community-cache 缺省 10 分钟；TTL 内回 `source:"cache"` 零网络，过期条目本次调用内自然重取（页面无需 refresh 语义）；请求池同键在途共享；任一笔失败整体回失败负载（§6.2 读链失败形状，页面隐藏计数），失败且缓存有数据回 degraded 缓存。入口 autoConnect 自动接入，带令牌走 tokenGetter，回包零令牌 |
 | `community_preferences`／`community_ready` | 读 | `{}`／`{ready:true}` | §5.1／§3.3 |
-| `community_settings` | 写 | `{expectedRevision, sidebarVisible, leftCollapsed?:boolean, confirmed:true}` | §5.2；T071 起可选 `leftCollapsed`（缺省＝保持原值）；写成功后经入口注入的 `onPreferencesChanged` 通知投影（§5.3，T025 接 ext-status） |
+| `community_settings` | 写 | `{expectedRevision, sidebarVisible, leftCollapsed?:boolean, confirmed:true}` 或 `{expectedRevision, confirmed:true, patch:{sidebarVisible?:boolean, leftCollapsed?:boolean}}`（FIX-003 字段级形态，恰三键、与顶层字段互斥，§5.2） | §5.2；T071 起可选 `leftCollapsed`（缺省＝保持原值）；写成功后经入口注入的 `onPreferencesChanged` 通知投影（§5.3，T025 接 ext-status） |
 | `community_login` | 读／写 | `{action:"check"｜"connect"｜"disconnect", confirmed:true}` | community-auth；C51（2026-12-29 参考对齐）：`connect` 是低频用户动作、不再消耗写预算（写预算专供内容发布类写）。回包＝服务结果＋`{auth, identityKey, identity}`（身份键只由扩展侧给出，草稿隔离用） |
 | `community_oauth` | 写（start／disconnect）／读 | `{action:"start"｜"poll"｜"cancel"｜"disconnect"｜"status", confirmed?}`（严格键；start／disconnect 硬闸 `confirmed:true`；C51 起 `start` 不再消耗写预算，与 `community_login` connect 同口径） | T061 OAuth 设备码授权（community-oauth.cjs）：GitHub Device Flow（GitHub CLI 公开 client_id 常量，`ZUSAGE_COMMUNITY_OAUTH_CLIENT_ID` 可覆盖且须过 `^[0-9a-f]{20}$`，只申请 `public_repo`）；`start`→`{ok, userCode, verificationUri, expiresIn, interval}`（sessionId 只留在工具层，`device_code` 只在模块内存）；`poll`→`pending`（含 slow_down +5s 退避，上限 30s）｜`authorized`（成功前先 `GET /user` 核身份）｜`denied`｜`expired`｜`network_error`／`timeout`／`busy`／`protocol` 等结构化结果；回包＝服务结果＋`{auth, identityKey, identity}` 供页面身份并入，**绝不携带 token／device_code**；token 只落 `<dataPath>/community/oauth.json`（0600、临时文件＋rename 原子写、字段最小化）；身份来源顺序＝OAuth 记录 > gh（community-auth 注入 oauth 依赖，已连接时零 gh 探测）；写链／上传链／读 transport 在有记录时走 Bearer 执行器（https 直连，零子进程），无记录时 gh 链逐字节不变；公开客户端无法代用户撤销服务端授权——`disconnect` 只清本地记录，页面文案引导 GitHub Settings → Applications |
 | `community_status` | 读 | `{}` | `{ok:true, inFlight, inFlightType:null｜"topic"｜"comment"｜"pr"｜"reaction"｜"comment_edit"｜"comment_delete", auth, identityKey, identity}`；零 gh 调用 |
@@ -331,7 +339,7 @@ T047（新话题）、T048（回复·先查再重试）与 T049（编辑器）�
    **读请求自动鉴权（本节增补，对齐参考项目 `resolveLoungeReadAuth`）**：gh 已登录的读鉴权不依赖「已连接」会话态——读工具入口（`readThrough`，即列表／详情／评论／动态／搜索／我的参与／PR 入口／分段计数／快捷帖核对）与 `community_participation` 会话闸、`community_comment_verify` 服务层连接闸之前，先 `await auth.autoConnect()`：本机 gh 已登录（探测成功）即与手动连接等价置 connected，首笔读就带令牌；**必须在 `cacheKey()`／`cacheScopeFor` 之前落地**，保证带令牌取回的数据落 `user:<login>` 缓存桶。探测复用既有 60 秒新鲜窗（失败不重试风暴）、在途去重（并发首读共享一次探测）、失败回匿名不抛；`disconnect` 置本进程 `autoOff`（读回匿名、不再自动接入，显式连接成功解除，不落盘）；OAuth 记录在场时零 gh 直接接入且读令牌仍归 OAuth 链。`community_status` 恒零 gh（不主动拉起探测）；写路径 confirmed 闸不动。页面侧配套：挂载那次零 gh `community_status` 可能早于自动接入报 guest——首个读工具回包结算后页面若仍是 guest 则补问恰一次 `community_status`（零 gh，经既有身份并入钩子吸收；已是 `user:` 不补问）。
 9. 限流：读写预算分开（读 30 次/分钟突发 10、写 10 次/分钟；突发 10＝2026-12-28 对齐参考，见 §6.2 开头），本地拒绝带 `retryAt`；经 gh 的只读核对与 Reaction 列表消耗读预算。C01（2026-12-29 参考对齐 meter-github-http）：403 且**响应体 message** 命中 `/(?:secondary\s+)?rate\s*limit|abuse\s*detection|api\s*rate\s*limit/i`（GitHub 二级限流／反滥用常不带任何限流头）也按 `rate_limited` 处理——无头时恢复窗取缺省 60s；正文只在该判定内消费，原文绝不进日志与回包。
 
-**搜索客户端契约（community-github `client.searchIssues(input)`，T041 落地）**：输入严格键 `{q, state?:"all"｜"open"｜"closed", page?:1..10, perPage?:25｜50｜100}`；请求 `GET /search/issues`，查询串由客户端常量前置仓库限定（`repo:<固定仓库> is:issue`），搜索词只作为一个项追加、不得改写仓库限定（含 `repo:` 的输入一律 `invalid_input` 零请求）；成功 `{ok:true, status, items:[列表摘要同款], page, perPage, totalCount:number|null, incompleteResults:boolean, hasNext:boolean, etag, rateLimit, fetchedAt}`，失败与读链同款结构化错误；搜索接口单独计预算（匿名约 10 次/分钟）。既有七个 github 测试与限流／取消测试一字不动且全绿。
+**搜索客户端契约（community-github `client.searchIssues(input)`，T041 落地；FIX-009 起覆盖 PR）**：输入严格键 `{q, state?:"all"｜"open"｜"closed", kind?:"all"｜"issue"｜"pr"（缺省 all）, page?:1..10, perPage?:25｜50｜100, generation?（第 6 条代次守卫）}`；请求 `GET /search/issues`，查询串由客户端常量前置仓库限定（`repo:<固定仓库>`；kind 为 issue／pr 时各追加 ` is:issue`／` is:pr`，all 不附加类型限定符），搜索词只作为一个项追加、不得改写仓库限定（含 `repo:` 的输入一律 `invalid_input` 零请求）；成功 `{ok:true, status, kind, items:[列表摘要同款], page, perPage, totalCount:number|null, incompleteResults:boolean, hasNext:boolean, deduped, etag, rateLimit, fetchedAt}`（条目按仓库 slug＋编号去重，重复计入 `deduped`；PR 状态归一，缺 merged 信息归 unknown 不猜），失败与读链同款结构化错误；搜索接口单独计预算（匿名约 10 次/分钟）。github 测试随 FIX-009 把锁定旧 `is:issue` 默认的断言改为锁新默认（用例数不减），与限流／取消测试一并全绿。
 
 ---
 

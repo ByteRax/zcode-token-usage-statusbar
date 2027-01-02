@@ -1621,6 +1621,108 @@
         if (at >= 0) ZC_STATE_SUBS.splice(at, 1);
       };
     }
+    /* ---------- 偏好快照 Store（FIX-002 统一快照）----------
+       页面侧唯一偏好事实源：revision、sidebarVisible、leftCollapsed 一个账本，导航开关
+       （53）与列表折叠（54）不再各持快照——任意一方的回包都经 zcPrefsApply 进同一 reducer，
+       对方经订阅感知，修掉「旧快照带回新版本写」的整对象覆盖（CR-01/06/11）。
+       回包入口只有三个规则：
+       · 形状不符整体拒绝（revision 非非负整数），一个字段都不动；
+       · revision 低于当前一律拒绝（乱序回包、迟到的旧成功回包不降版本、不回退字段）；
+       · 其余按字段校准（boolean 才采纳、缺省保持原值；兼容 {preferences:{…}} 包裹与平铺），
+         变更才通知订阅者（订阅者各自小渲染，互不知晓对方存在）。
+       乐观更新走 zcPrefsPatch（不动 revision、不设版本闸）。FIX-004 起写者每字段声明在途
+       意图（zcPrefsIntentSet，代次单调）：apply 对带在途意图的字段跳过校准（他方成功／冲突
+       回包不再瞬时回正在途乐观值——被挡下的服务端值暂存 held，写者失败结算时优先落它，不
+       把服务端事实拖回切换前值；自己的回包先清意图再 apply，照常校准）；失败回滚由写者比对
+       「在途意图代次是否仍是自己那笔」且乐观值在场——无关字段变化不再连累回滚被跳过。
+       订阅在挂载时建立、卸载时退订（迟到通知不达）；Store 数据跨挂载存续（服务端事实），
+       重挂载先用现值回放、再由读回包校准。 */
+    var ZC_PREFS = { revision: null, sidebarVisible: null, leftCollapsed: false, loaded: false, tick: 0 };
+    var ZC_PREFS_SUBS = [];
+    /* FIX-004 在途写意图（每字段单槽）：写者发出前声明、结算先清；gen 单调，写者凭
+       「gen 仍是自己那笔」判定意图未被更新意图接管（同字段新意图优先，旧意图丢弃）。 */
+    var ZC_PREFS_INTENT = { sidebarVisible: null, leftCollapsed: null };
+    var ZC_PREFS_HELD = { sidebarVisible: undefined, leftCollapsed: undefined };   /* 意图在途期间被暂缓的服务端校准值 */
+    function zcPrefsIntentSet(field, value) {
+      if (field !== "sidebarVisible" && field !== "leftCollapsed") return -1;
+      var prev = ZC_PREFS_INTENT[field];
+      var gen = prev === null ? 1 : prev.gen + 1;
+      ZC_PREFS_INTENT[field] = { value: value === true, gen: gen };
+      ZC_PREFS_HELD[field] = undefined;   /* 新意图作废旧暂存（上一笔的窗口已结束） */
+      return gen;
+    }
+    /* gen 传入时只清自己那笔（被更新意图接管后不得误清新意图的槽位）；缺省整槽清（卸载兜底） */
+    function zcPrefsIntentClear(field, gen) {
+      var cur = field === "sidebarVisible" || field === "leftCollapsed" ? ZC_PREFS_INTENT[field] : null;
+      if (cur !== null && (gen === undefined || cur.gen === gen)) ZC_PREFS_INTENT[field] = null;
+    }
+    function zcPrefsIntentOf(field) {
+      return field === "sidebarVisible" || field === "leftCollapsed" ? ZC_PREFS_INTENT[field] : null;
+    }
+    /* 取走被暂缓的服务端校准值（读后即清，只结算方消费一次） */
+    function zcPrefsHeldTake(field) {
+      var held = field === "sidebarVisible" || field === "leftCollapsed" ? ZC_PREFS_HELD[field] : undefined;
+      if (field === "sidebarVisible" || field === "leftCollapsed") ZC_PREFS_HELD[field] = undefined;
+      return held;
+    }
+    function zcPrefsShape(data) {
+      if (!data || typeof data !== "object") return null;
+      var p = data.preferences && typeof data.preferences === "object" ? data.preferences : data;
+      if (typeof p.revision !== "number" || !(p.revision >= 0) || p.revision % 1 !== 0) return null;
+      return {
+        revision: p.revision,
+        sidebarVisible: typeof p.sidebarVisible === "boolean" ? p.sidebarVisible : null,
+        leftCollapsed: typeof p.leftCollapsed === "boolean" ? p.leftCollapsed : undefined
+      };
+    }
+    function zcPrefsNotify() {
+      ZC_PREFS_SUBS.slice().forEach(function (notify) { notify(); });
+    }
+    function zcPrefsApply(shape) {
+      if (!shape || typeof shape !== "object") return false;
+      if (ZC_PREFS.revision !== null && shape.revision < ZC_PREFS.revision) return false;   /* 旧版本回包一律拒绝 */
+      var side = typeof shape.sidebarVisible === "boolean";
+      var left = typeof shape.leftCollapsed === "boolean";
+      /* FIX-004 风险③：字段有在途写意图时跳过校准（写者自己的回包会先清意图再进来），
+         被挡下的服务端值暂存 held，交写者失败结算时消费 */
+      var sideHeld = side && zcPrefsIntentOf("sidebarVisible") !== null;
+      var leftHeld = left && zcPrefsIntentOf("leftCollapsed") !== null;
+      if (sideHeld) ZC_PREFS_HELD.sidebarVisible = shape.sidebarVisible;
+      if (leftHeld) ZC_PREFS_HELD.leftCollapsed = shape.leftCollapsed;
+      var changed = ZC_PREFS.revision !== shape.revision || ZC_PREFS.loaded !== true;
+      if (side && !sideHeld && ZC_PREFS.sidebarVisible !== shape.sidebarVisible) changed = true;
+      if (left && !leftHeld && ZC_PREFS.leftCollapsed !== shape.leftCollapsed) changed = true;
+      ZC_PREFS.revision = shape.revision;
+      if (side && !sideHeld) ZC_PREFS.sidebarVisible = shape.sidebarVisible;
+      if (left && !leftHeld) ZC_PREFS.leftCollapsed = shape.leftCollapsed;
+      ZC_PREFS.loaded = true;
+      if (changed) { ZC_PREFS.tick += 1; zcPrefsNotify(); }
+      return true;
+    }
+    function zcPrefsPatch(patch) {
+      if (!patch || typeof patch !== "object") return;
+      var changed = false;
+      if (patch.sidebarVisible === true || patch.sidebarVisible === false) {
+        if (ZC_PREFS.sidebarVisible !== patch.sidebarVisible) changed = true;
+        ZC_PREFS.sidebarVisible = patch.sidebarVisible;
+      }
+      if (patch.leftCollapsed === true || patch.leftCollapsed === false) {
+        if (ZC_PREFS.leftCollapsed !== patch.leftCollapsed) changed = true;
+        ZC_PREFS.leftCollapsed = patch.leftCollapsed;
+      }
+      if (changed) { ZC_PREFS.tick += 1; zcPrefsNotify(); }
+    }
+    function zcPrefsSnapshot() {
+      return { revision: ZC_PREFS.revision, sidebarVisible: ZC_PREFS.sidebarVisible, leftCollapsed: ZC_PREFS.leftCollapsed, loaded: ZC_PREFS.loaded, tick: ZC_PREFS.tick };
+    }
+    function zcPrefsSubscribe(notify) {
+      if (typeof notify !== "function") return function () {};
+      ZC_PREFS_SUBS.push(notify);
+      return function () {
+        var at = ZC_PREFS_SUBS.indexOf(notify);
+        if (at >= 0) ZC_PREFS_SUBS.splice(at, 1);
+      };
+    }
 /* ---------- 工具调用封装（契约 §6 视图工具白名单）----------
    页面只经 window.zcode.callTool 取数，缺桥抛统一错误（code=unsupported），由调用方落错误态。
    在途调用宿主侧没有中止接口：超时用定时器实现，settle 是唯一出口，三条路径
@@ -1821,6 +1923,22 @@
           expectedRevision: input && input.expectedRevision,
           sidebarVisible: !!(input && input.sidebarVisible),
           confirmed: true
+        });
+      },
+      /* FIX-003 字段级补丁写（契约 §5.2 增补面，给页面各写者声明自己的字段）：fields 只收白名单
+         boolean（sidebarVisible／leftCollapsed），非布尔值不携带（空补丁由服务端 invalid_input
+         零写兜底）；服务端只合并传入字段、其余字段与未知字段原样保留，CAS（expectedRevision）
+         与 confirmed 闸同 settings。冲突回 {ok:false, code:"conflict", current:全字段}——调用方
+         以 current 校准后可按最新快照重放。 */
+      settingsPatch: function (fields, expectedRevision) {
+        var src = fields && typeof fields === "object" && !Array.isArray(fields) ? fields : {};
+        var patch = {};
+        if (src.sidebarVisible === true || src.sidebarVisible === false) patch.sidebarVisible = src.sidebarVisible;
+        if (src.leftCollapsed === true || src.leftCollapsed === false) patch.leftCollapsed = src.leftCollapsed;
+        return zcApiCall("community_settings", {
+          expectedRevision: expectedRevision,
+          confirmed: true,
+          patch: patch
         });
       },
       login: function (action) { return zcApiCall("community_login", { action: action, confirmed: true }); },
@@ -3220,12 +3338,14 @@
        ＋本地过滤层，互斥性由 classify 保证：每条目恰落 open|closed|merged 之一，不可判定
        （unknown）三者都不落，只在全部/话题/PR 出现。
        取数：本模块持有唯一取数入口 zcFiltersLoad（90-boot 的 zcRetry 转发到这里）——沿用骨架
-       ZC_STATE.generation 代次法，reload 自增代次发新请求，迟到旧回包按代次丢弃；cancelled 码
-       （代次过期或实例关闭）静默忽略，不翻错误态。读链错误词汇在 40-api 的 ZC_API_ERROR_CODES
-       独立成表；文案按回包 kind（offline/limited/permission/server/not_found/bad_json/client）
-       映射，不按 error 码逐个区分。reload(opts) 接受可选 {refresh:true}（前台同步／手动同步的
-       共享强制刷新，索引走 force 逐页条件请求）并返回结果 Promise，结算形状保持现状
-       （{ok,code,kind,unchanged,degraded,source,retryAtMs}；迟到代次不结算）——90-boot 的首屏
+       ZC_STATE.generation 代次法，reload 自增代次发新请求，迟到旧回包按代次丢弃不落地；
+       cancelled 码（代次过期或实例关闭）静默忽略，不翻错误态。读链错误词汇在 40-api 的
+       ZC_API_ERROR_CODES 独立成表；文案按回包 kind（offline/limited/permission/server/
+       not_found/bad_json/client）映射，不按 error 码逐个区分。reload(opts) 接受可选
+       {refresh:true}（前台同步／手动同步的共享强制刷新，索引走 force 逐页条件请求）并返回
+       结果 Promise，结算形状保持现状（{ok,code,kind,unchanged,degraded,source,retryAtMs}；
+       迟到代次按取消结算 {ok:false,code:"cancelled"}，不写态不渲染——FIX-006：Promise 必然
+       有限结算，消费方靠既有 cancelled 守卫静默）——90-boot 的首屏
        「缓存后静默刷新」（res.ok===true && res.source==="cache"）、52-chrome 与 68-fg-sync 的
        结算消费都靠它。每次 reload 恰一次 community_index load page 1 调用（多页时再加
        第 2..pageCount 页，不带 force）。
@@ -3797,7 +3917,8 @@
     }
     /* ---------- 余页并发抓取（≤2 在途）：按页序拼进首页条目之后 ----------
        第 2..pageCount 页不带 force；任一页失败（含 cancelled／网络拒绝）即整体失败，结算时
-       已收到的页不落地；代次过期只停发不结算（迟到的旧代次由调用方按代次丢弃）。 */
+       已收到的页不落地；代次过期停发余页并把整体按取消结算（FIX-006：外层 Promise 收敛为
+       {ok:false,code:"cancelled"}，不落数据不写态，不留下永不结算的外层）。 */
     function zcFiltersFetchRest(firstData, pageCount, gen) {
       var firstItems = Array.isArray(firstData.items) ? firstData.items : [];
       if (pageCount <= 1) return Promise.resolve({ ok: true, all: firstItems.slice() });
@@ -3827,7 +3948,7 @@
               }
               pending.then(function (res) {
                 inFlight -= 1;
-                if (gen !== ZC_STATE.generation) { stopped = true; return; }   /* 代次过期：停发不结算 */
+                if (gen !== ZC_STATE.generation) { finish(false, { code: "cancelled" }); return; }   /* 代次过期：停发余页＋按取消结算外层 */
                 if (!res || res.ok !== true) { finish(false, res); return; }
                 var data = res.data && typeof res.data === "object" ? res.data : {};
                 pages[page] = Array.isArray(data.items) ? data.items : [];
@@ -3844,7 +3965,7 @@
                 launch();
               }, function () {
                 inFlight -= 1;
-                if (gen !== ZC_STATE.generation) { stopped = true; return; }
+                if (gen !== ZC_STATE.generation) { finish(false, { code: "cancelled" }); return; }   /* 代次过期：同取消口径结算 */
                 finish(false, null);
               });
             })(next);
@@ -3853,6 +3974,21 @@
         };
         launch();
       });
+    }
+    /* ---------- 取消结算（FIX-006 统一契约）----------
+       换代（ZC_STATE.generation 变了）／卸载／早退路径下，每个在途 Promise 都有限结算一次：
+       取消按统一形状 { ok:false, code:"cancelled", … } resolve（与 40-api abortAll 的 cancelled
+       码同形，probes.cjs sync 模式的 x?.code==='cancelled' 判定兼容）。取消不写 ZC.state、
+       不通知订阅者（旧代不渲染、不提示网络失败，取代它的新一代取数自有结算）；消费方既有
+       cancelled 守卫静默续链（52-chrome zcChromeSyncSettle、68-fg-sync zcFgSettle、90-boot arm）。
+       resolve 天然幂等：多重守卫即便都触发也只结算一次。
+       zcFiltersSync 的两处换代守卫（FIX-008）把该形状按字段内联写出、不走本 helper：公开入口
+       必须自包含——probes.cjs sync 把 zcFiltersSync 单体截取进隔离沙箱运行，helper 不随行，
+       入口内调用它即 ReferenceError 崩探针（exit 1）。其余 6 处守卫照常共用本 helper。 */
+    function zcFiltersCancelled(forSync) {
+      var out = { ok: false, code: "cancelled", kind: "", unchanged: false, degraded: null, source: null, retryAtMs: null };
+      if (forSync === true) { out.changed = 0; out.reloaded = false; out.retryAt = null; }
+      return out;
     }
     /* ---------- 结算：成功落数据（all／items／meta／labels／counts）与失败翻错误态 ---------- */
     function zcFiltersSettleFailure(res, resolve) {
@@ -3921,8 +4057,9 @@
     /* ---------- 唯一取数入口：代次法丢弃迟到回包，cancelled 静默 ----------
        opts 可选 { refresh: true }——手动同步／前台同步的共享刷新走索引 force（扩展侧逐页
        条件请求 If-None-Match）。返回值：结果 Promise（既有调用方零改动——忽略即可），收口为
-       { ok, code, kind, unchanged, degraded, source, retryAtMs }；迟到的旧代次回包不结算
-       （调用方静默）。状态与通知次序与旧服务端分页版本一致。
+       { ok, code, kind, unchanged, degraded, source, retryAtMs }；迟到的旧代次回包按取消结算
+       （FIX-006：resolve {ok:false,code:"cancelled"}，不写态不渲染——调用方按既有 cancelled
+       守卫静默）。状态与通知次序与旧服务端分页版本一致。
        每次取数恰一次 community_index load page 1 调用；回包 pageCount > 1 时补取第 2..N 页
        （在途 ≤2、不带 force）拼成全量。 */
     function zcFiltersLoad(opts) {
@@ -3946,13 +4083,13 @@
       }
       return new Promise(function (resolve) {
         pending.then(function (res) {
-          if (gen !== ZC_STATE.generation) return;   /* 迟到的旧代次回包：丢弃（不结算） */
+          if (gen !== ZC_STATE.generation) { resolve(zcFiltersCancelled(false)); return; }   /* 迟到的旧代次回包：按取消结算（不写态不渲染） */
           if (res && res.ok) {
             var data = res.data && typeof res.data === "object" ? res.data : {};
             var pageCount = zcFiltersIntOf(data.pageCount);
             if (pageCount === null || pageCount < 1) pageCount = 1;
             zcFiltersFetchRest(data, pageCount, gen).then(function (part) {
-              if (gen !== ZC_STATE.generation) return;   /* 迟到的旧代次回包：丢弃（不结算） */
+              if (gen !== ZC_STATE.generation) { resolve(zcFiltersCancelled(false)); return; }   /* 迟到的旧代次回包：按取消结算（reloaded 内层同此收敛，外层不连带挂起） */
               if (part.ok) {
                 zcFiltersSettleLoad(data, part.all, resolve);
               } else {
@@ -3965,7 +4102,7 @@
             zcFiltersNotify();
           }
         }, function () {
-          if (gen !== ZC_STATE.generation) return;
+          if (gen !== ZC_STATE.generation) { resolve(zcFiltersCancelled(false)); return; }   /* 迟到的旧代次拒绝：同取消口径结算 */
           zcFiltersSettleFailure(null, resolve);
           zcFiltersNotify();
         });
@@ -4035,7 +4172,7 @@
       }
       return new Promise(function (resolve) {
         pending.then(function (res) {
-          if (gen !== ZC_STATE.generation) return;   /* 迟到的旧代次回包：丢弃（不结算） */
+          if (gen !== ZC_STATE.generation) { resolve({ ok: false, code: "cancelled", kind: "", unchanged: false, degraded: null, source: null, retryAtMs: null, changed: 0, reloaded: false, retryAt: null }); return; }   /* 迟到的旧代次回包：按取消结算（不写态不渲染，不计账；链由消费方照续）。形状内联＝zcFiltersCancelled(true) 逐字段一致：公开入口自包含（探针单体截取本函数，见取消结算段注） */
           if (!res || res.ok !== true) {
             var code = res && typeof res.code === "string" ? res.code : "network";
             var kind = res && res.data && typeof res.data.kind === "string" ? res.data.kind : "";
@@ -4104,7 +4241,7 @@
             retryAtMs: null, retryAt: null
           });
         }, function () {
-          if (gen !== ZC_STATE.generation) return;
+          if (gen !== ZC_STATE.generation) { resolve({ ok: false, code: "cancelled", kind: "", unchanged: false, degraded: null, source: null, retryAtMs: null, changed: 0, reloaded: false, retryAt: null }); return; }   /* 迟到的旧代次拒绝：同取消口径结算（形状内联＝zcFiltersCancelled(true)：公开入口自包含） */
           resolve({ ok: false, code: "network", kind: "offline", unchanged: false, changed: 0, reloaded: false, degraded: null, source: null, retryAtMs: null, retryAt: null });
         });
       });
@@ -4550,13 +4687,16 @@
        结果交给筛选模型（T042 照常渲染）：本地/全仓命中经 ZC.filters.beginSearch／applyLocal／
        applyRepo 写入条目与统计（meta.totalCount 承载全仓总数），进入搜索前快照原列表，清空
        搜索框即恢复列表且不丢原筛选状态（category/sort/label/page 原样）。
+       FIX-009 起：扩展侧搜索默认 all（不再硬拼 is:issue），回包为话题与 PR 混合——条目级
+       分类照旧由扩展侧装饰的 kind/status 经 54-list 渲染；状态行额外给话题／PR 计数
+       （zcSearchKindOf 与 48-filters 的 zcFiltersKindOf 同口径，本地车道基集共用）。
        生命周期：模块无数据定时器，只有防抖一个 setTimeout（unmount 清零）；监听全部挂在自己
        的节点上，随节点摘除释放；样式常量在 15-css-search（声明恰一处），挂载时建 style 元素
        textContent 写入（消费恰两处：查重＋赋值）。 */
     var ZC_SEARCH = {
       gen: 0, timer: null, trailing: false, pending: false, query: "", composing: false,
       repoBlocked: false, lastKind: "", lastHits: 0, lastTotal: 0,
-      lastCount: -1, lastIncomplete: false,
+      lastCount: -1, lastIncomplete: false, lastIssues: 0, lastPrs: 0,
       bar: null, input: null, status: null, repoBtn: null, clearBtn: null,
       styleEl: null, unsub: null, listeners: []
     };
@@ -4572,7 +4712,7 @@
         "search.repo": "在全仓搜索",
         "search.repo.title": "在固定仓库内全仓搜索（消耗搜索配额，约每分钟 10 次）",
         "search.status.local": "本地结果：命中 {hits}/{total} 条（全仓索引）",
-        "search.status.repo": "全仓结果 {count} 条",
+        "search.status.repo": "全仓结果 {count} 条（话题 {issues} · PR {prs}）",
         "search.status.searching": "正在全仓搜索…",
         "search.hint.repo": "搜索词不能包含 repo: 限定符（已固定为本仓库）",
         "search.status.incomplete": "结果可能不完整"
@@ -4585,7 +4725,7 @@
         "search.repo": "Search whole repo",
         "search.repo.title": "Search within the fixed repository (consumes search quota, about 10 per minute)",
         "search.status.local": "Local results: {hits}/{total} match (whole index)",
-        "search.status.repo": "Whole-repo results: {count}",
+        "search.status.repo": "Whole-repo results: {count} (issues {issues} · PRs {prs})",
         "search.status.searching": "Searching whole repo…",
         "search.hint.repo": "Query cannot contain the repo: qualifier (fixed to this repository)",
         "search.status.incomplete": "Results may be incomplete"
@@ -4693,7 +4833,17 @@
       ZC_SEARCH.lastTotal = local.total;
       ZC_SEARCH.lastCount = -1;
       ZC_SEARCH.lastIncomplete = false;
+      ZC_SEARCH.lastIssues = 0;
+      ZC_SEARCH.lastPrs = 0;
       return local;
+    }
+    /* 条目分类（FIX-009：全仓搜索默认 all，混合回包含话题与 PR）：与 48-filters 的
+       zcFiltersKindOf 同口径的防御式推导——kind 字段可采信则直接用，缺失时按 pull_request
+       对象判 PR；非对象条目按话题收口。本地车道基集（全仓索引）与全仓回包共用。 */
+    function zcSearchKindOf(item) {
+      if (!item || typeof item !== "object") return "issue";
+      if (item.kind === "issue" || item.kind === "pull") return item.kind;
+      return item.pull_request && typeof item.pull_request === "object" ? "pull" : "issue";
     }
     /* 全仓搜索（立即）：换代发新请求；迟到旧回包与「模式已离开搜索」的回包都静默丢弃 */
     function zcSearchRunRepo(q, page) {
@@ -4708,22 +4858,31 @@
       try {
         pending = ZC.api.search(q, { page: pageNum });
       } catch (e) {
-        ZC_SEARCH.pending = false;
+        /* FIX-010：同步异常同样先比代次再改状态——旧代不得碰新代在途的 pending／状态行 */
         if (gen !== ZC_SEARCH.gen) return;
+        ZC_SEARCH.pending = false;
         ZC_SEARCH.lastKind = e && typeof e.code === "string" ? (ZC_SEARCH_KINDS[e.code] ? e.code : "client") : "client";
         zcSearchRenderStatus();
         return;
       }
       pending.then(function (res) {
+        if (gen !== ZC_SEARCH.gen) return;                    /* 迟到的旧代次回包：丢弃（FIX-010：先比代次，不碰新代在途的 pending／状态） */
         ZC_SEARCH.pending = false;
-        if (gen !== ZC_SEARCH.gen) return;                    /* 迟到的旧代次回包：丢弃 */
         if (ZC.filters.mode() !== "repo") return;             /* 已退出搜索（清空/切分类）：静默 */
         if (res && res.ok) {
           var data = res.data && typeof res.data === "object" ? res.data : {};
           var items = Array.isArray(data.items) ? data.items : [];
+          var issues = 0;
+          var prs = 0;
+          items.forEach(function (item) {
+            if (zcSearchKindOf(item) === "pull") prs += 1;
+            else issues += 1;
+          });
           ZC_SEARCH.lastKind = "";
           ZC_SEARCH.lastCount = typeof data.totalCount === "number" ? data.totalCount : items.length;
           ZC_SEARCH.lastIncomplete = data.incompleteResults === true;
+          ZC_SEARCH.lastIssues = issues;
+          ZC_SEARCH.lastPrs = prs;
           ZC.filters.applyRepo({
             items: items,
             page: data.page,
@@ -4741,8 +4900,10 @@
         }
         zcSearchRenderStatus();
       }, function () {
+        /* FIX-010：拒绝结算同样先比代次——旧代拒绝不得取消新代在途 loading、不得写 offline 错误 */
+        if (gen !== ZC_SEARCH.gen) return;
         ZC_SEARCH.pending = false;
-        if (gen !== ZC_SEARCH.gen || ZC.filters.mode() !== "repo") return;
+        if (ZC.filters.mode() !== "repo") return;
         ZC_SEARCH.lastKind = "offline";
         zcSearchRenderStatus();
       });
@@ -4789,6 +4950,8 @@
         ZC_SEARCH.lastTotal = 0;
         ZC_SEARCH.lastCount = -1;
         ZC_SEARCH.lastIncomplete = false;
+        ZC_SEARCH.lastIssues = 0;
+        ZC_SEARCH.lastPrs = 0;
         ZC.filters.exitSearch();               /* 恢复原列表与筛选状态（不发请求） */
         zcSearchRenderStatus();
         return;
@@ -4840,6 +5003,8 @@
       ZC_SEARCH.lastTotal = 0;
       ZC_SEARCH.lastCount = -1;
       ZC_SEARCH.lastIncomplete = false;
+      ZC_SEARCH.lastIssues = 0;
+      ZC_SEARCH.lastPrs = 0;
       ZC_SEARCH.trailing = false;
       if (ZC_SEARCH.input) ZC_SEARCH.input.value = "";
       ZC.filters.exitSearch();
@@ -4869,7 +5034,11 @@
       }
       var mode = ZC.filters.mode();
       if (mode === "repo" && ZC_SEARCH.lastCount >= 0) {
-        status.appendChild(document.createTextNode(zcSearchT("status.repo", { count: ZC_SEARCH.lastCount })));
+        /* FIX-009：混合回包在状态行给话题／PR 分类计数（列表卡片本身的类型图标由
+           54-list 的 zcListToneMeta 按 kind/status 渲染，此处不重复）。 */
+        status.appendChild(document.createTextNode(zcSearchT("status.repo", {
+          count: ZC_SEARCH.lastCount, issues: ZC_SEARCH.lastIssues, prs: ZC_SEARCH.lastPrs
+        })));
         if (ZC_SEARCH.lastIncomplete) {
           status.appendChild(zcEl("span", { class: "zc-search-note", text: zcSearchT("status.incomplete") }));
         }
@@ -4968,6 +5137,8 @@
       s.lastTotal = 0;
       s.lastCount = -1;
       s.lastIncomplete = false;
+      s.lastIssues = 0;
+      s.lastPrs = 0;
       s.query = "";
       s.composing = false;
     }
@@ -5909,7 +6080,7 @@
       });
       return { threads: threads, openIssues: openIssues, openPrs: openPrs };
     }
-    /* settled(result, known)：result 为空且 known（迟到旧代次回包）＝静默收尾；未知拒绝＝失败口径 */
+    /* settled(result, known)：取消（code=cancelled，含迟到旧代次的取消结算）与空结果均静默收尾；未知拒绝＝失败口径 */
     function zcChromeSyncSettle(result, known) {
       var s = ZC_CHROME;
       if (!s.syncing || s.syncSettled) return;
@@ -5944,6 +6115,7 @@
       var res = typeof zcRetry === "function" ? zcRetry() : null;
       if (res && typeof res.then === "function") {
         s.syncViaPromise = true;
+        zcFgPriorityWrap(res);   /* FIX-007 手动优先：登记在途窗，自动拍／聚焦边沿让位（复用在途，不使 gen++ 打断手动） */
         res.then(function (r) { zcChromeSyncSettle(r || null, true); }, function () { zcChromeSyncSettle(null, false); });
       }
     }
@@ -6229,17 +6401,20 @@
        「在左侧导航显示」一个偏好、两处控件：宽容器放工具栏槽位（#zc-toolbar-nav-slot，
        52-chrome 留的空位），窄容器（容器 <760，纯 CSS 切换）收进设置浮层行
        （#zc-settings-nav-slot，52 只留空槽，每次打开浮层由本模块重建）。两处读同一份
-       ZC_NAV.prefs，任一处切换后两处一起刷新。
-       流程：启动与每次浮层打开都经 community_preferences 重读同步；点击先乐观更新，
-       再按 CAS 写 community_settings（expectedRevision + confirmed，契约 §5.2）——成功以
-       回包 {revision, sidebarVisible} 为准；conflict 以回包 current 为准同步并 toast（不自动
-       再写）；其它失败回滚到切换前的值并 toast 失败原因；在途期间控件 disabled 防重复。
+       共享偏好 Store（30-state 的 ZC_PREFS，FIX-002：与列表折叠共用 revision/sidebarVisible
+       账本），任一处切换后两处一起刷新。
+       流程：启动与每次浮层打开都经 community_preferences 重读同步（回包走共享 reducer）；
+       点击先乐观更新，再按 CAS 写 community_settings（expectedRevision + confirmed，契约
+       §5.2）——成功与 conflict 的 current 都走 zcPrefsApply 全字段校准（本模块只声明自己的
+       写意图，不拿旧快照回写）；其它失败只回滚自己翻过的字段（期间被任何回包校准过就跳过
+       回滚），并 toast 失败原因；在途期间控件 disabled 防重复。
        开关只写偏好、只刷新控件：不触碰视图生命周期，没有卸载自身、清状态、跳转的路径。
        偏好只在扩展侧持久化，页面不碰任何存储 API。
        T030 生命周期补强（specs/community.md §10「关闭实例注销引用并取消无订阅请求」）：
        epoch 挂载代次——mount/unmount 各自增；读与写在途回包按发出时的代次核对，代次已变
-       （视图关闭后迟到的回包）整体丢弃：不改状态、不渲染、不 toast、不回滚；在途写的
-       超时定时器句柄登记在 ZC_NAV.writeTimer，unmount 兜底清掉，关视图即零挂起定时器。
+       （视图关闭后迟到的回包）整体丢弃：不改状态、不渲染、不 toast、不回滚；Store 订阅随
+       unmount 退订；在途写的超时定时器句柄登记在 ZC_NAV.writeTimer，unmount 兜底清掉，
+       关视图即零挂起定时器。
        T066 同区第二枚开关「未读提醒」（nav.unread.*）：同一槽位（工具栏槽并列、浮层行同格
        并列），缺省关；偏好按账号落扩展侧本地数据（community-local.cjs 的 unreadRemind），
        读写走 community_local 工具（本地文件，零网络零 CAS——本地布尔上次写胜）；点击乐观
@@ -6248,12 +6423,14 @@
        兜底清掉。圆点渲染归 67-unread（本模块只建开关与写偏好，可访问名基串 nav.unread.label
        由 67 按未读态补「有未读动态」后缀）。 */
     var ZC_NAV = {
-      prefs: { sidebarVisible: false, revision: 0, loaded: false },
       unreadRemind: false,
       pending: false, unreadPending: false,
       barSwitch: null, panelSwitch: null, unreadBar: null, unreadPanel: null,
       toastTimer: null,
-      epoch: 0, writeTimer: null, unreadTimer: null
+      epoch: 0, writeTimer: null, unreadTimer: null, unsubPrefs: null,
+      /* FIX-012：最近一次用户点击声明的开关目标值（超时重发承它——旧写超时不复活与最新
+       * 意图相悖的旧载荷；冲突重放与超时重发都只重申同一 next，无需额外维护） */
+      intentValue: undefined
     };
     var ZC_NAV_TOAST_MS = 3200;
     var ZC_NAV_STRINGS = {
@@ -6280,15 +6457,8 @@
     function zcNavUnreadLabel() {
       return zcNavT("unread.label");
     }
-    /* 校验偏好形状：读回包 {preferences:{sidebarVisible,revision}} 与冲突回包 current 共用；
-       缺字段／类型不对一律不采纳（契约 §5.1 的容错口径），返回 null 表示维持现值 */
-    function zcNavReadShape(obj) {
-      if (!obj || typeof obj !== "object") return null;
-      var p = obj.preferences && typeof obj.preferences === "object" ? obj.preferences : obj;
-      if (typeof p.sidebarVisible !== "boolean") return null;
-      if (typeof p.revision !== "number" || !(p.revision >= 0) || p.revision % 1 !== 0) return null;
-      return { sidebarVisible: p.sidebarVisible, revision: p.revision };
-    }
+    /* 偏好形状校验与回包进账统一走 30-state 的 zcPrefsShape／zcPrefsApply（FIX-002：
+       与列表折叠同一个 reducer；读回包 {preferences:{…}}、成功回包与冲突 current 都兼容）。 */
     function zcNavToast(text) {
       /* 2026-12-29：全局 toast 的显隐时序（is-shown 类＋时长＋截断）统一归 60-composer——
          全局样式里 .zc-toast 基态透明，只靠 hidden=false 的旧直显路径会看不见 */
@@ -6308,9 +6478,10 @@
         zcClear(host);
       }, ZC_NAV_TOAST_MS);
     }
-    /* 两处控件一起刷：只在节点仍在文档里时写（浮层关闭后旧引用自然失联） */
+    /* 两处控件一起刷：只在节点仍在文档里时写（浮层关闭后旧引用自然失联）；
+       状态读共享 Store（FIX-002），本模块不再持自有偏好快照 */
     function zcNavRender() {
-      var checked = ZC_NAV.prefs.sidebarVisible ? "true" : "false";
+      var checked = (ZC_PREFS.sidebarVisible === true) ? "true" : "false";
       [ZC_NAV.barSwitch, ZC_NAV.panelSwitch].forEach(function (btn) {
         if (!btn || !btn.isConnected) return;
         btn.setAttribute("aria-checked", checked);
@@ -6394,19 +6565,15 @@
         if (epoch !== ZC_NAV.epoch) return;   /* 已卸载/重挂：旧代次读回包不回写界面 */
         if (ZC_NAV.pending) return;   /* 在途写优先，迟到或并发的旧读不回写界面 */
         if (!res || !res.ok) return;  /* 读失败保持当前值，不打扰 */
-        var shape = zcNavReadShape(res.data);
-        if (!shape) return;
-        ZC_NAV.prefs.sidebarVisible = shape.sidebarVisible;
-        ZC_NAV.prefs.revision = shape.revision;
-        ZC_NAV.prefs.loaded = true;
-        zcNavRender();
+        var shape = zcPrefsShape(res.data);
+        if (shape) zcPrefsApply(shape);   /* 进共享 reducer，两处控件经订阅一起刷新 */
       }, function () { /* 网络层失败同上：静默保持 */ });
     }
-    /* ---------- CAS 写：直连 community_settings ----------
-       不走 ZC.api.settings：40-api 的 zcApiNormalize 把 {ok:false,error:"conflict"} 归一成
-       code="unknown" 并丢掉 current（specs/community-bridge-contract.md §5.2 的冲突负载拿不
-       回来）。这里以同一份载荷（expectedRevision／sidebarVisible／confirmed:true）直调
-       callTool，用 zcApiUnwrap 解包并保留 error 与 current；超时兜底与 40-api 同参数。 */
+    /* ---------- CAS 写：直连 community_settings（FIX-004 字段级 patch）----------
+       载荷走契约 §5.2 的 patch 形态：{expectedRevision, confirmed:true, patch:{sidebarVisible}}
+       ——只声明自己的字段，不再整对象回写（与列表写者互不覆盖，CR-01/06/11）。仍直调
+       callTool 而非 ZC.api.settingsPatch：本模块自持超时句柄槽位（T057 D1／T030）与在途
+       语义，zcApiUnwrap 解包保留 error 与冲突 current；超时兜底与 40-api 同参数。 */
     function zcNavWrite(expected, next) {
       var bridge = typeof window !== "undefined" ? window.zcode : null;
       if (!bridge || typeof bridge.callTool !== "function") {
@@ -6436,8 +6603,8 @@
         try {
           pending = Promise.resolve(bridge.callTool("community_settings", {
             expectedRevision: expected,
-            sidebarVisible: next,
-            confirmed: true
+            confirmed: true,
+            patch: { sidebarVisible: next === true }
           }));
         } catch (e) {
           pending = Promise.reject(e);
@@ -6459,42 +6626,129 @@
         });
       });
     }
-    function zcNavOnToggle() {
-      if (ZC_NAV.pending) return;   /* 在途防重复 */
-      var epoch = ZC_NAV.epoch;   /* T030：卸载后迟到的写回包整体丢弃（不回滚不渲染不 toast） */
-      var prev = ZC_NAV.prefs.sidebarVisible;
-      var expected = ZC_NAV.prefs.revision;
-      var next = !prev;
-      ZC_NAV.pending = true;
-      ZC_NAV.prefs.sidebarVisible = next;   /* 乐观更新，CAS 结果落地前先让界面响应 */
+    /* ---------- FIX-004 写结算：冲突按最新快照重放仍有效的意图最多一次 ----------
+       成功／冲突都先清自己的在途意图再 apply（自己的回包才校准自己的字段）；冲突在 current
+       全字段校准后重放仍有效的意图恰一次——同字段已有更新意图（代次被接管）→ 旧意图丢弃、
+       校准后已是目标值 → 视为已同步、重放再冲突 → 不再重放。写未让自己的字段落位时
+       （失败／成功回包被拒）可靠收敛：在途期间被意图挡下的服务端事实（held）优先作目标
+       （不把服务端值拖回切换前），否则回切换前值；意图代次被新意图接管或乐观值已不在场
+       则不动（风险②：无关字段变化不再连累回滚滞留）。 */
+    function zcNavToggleConverge(prev, next, intentGen) {
+      var held = zcPrefsHeldTake("sidebarVisible");
+      zcPrefsIntentClear("sidebarVisible", intentGen);
+      var target = held === undefined ? prev : held;
+      var snap = zcPrefsSnapshot();
+      if (zcPrefsIntentOf("sidebarVisible") === null && snap.sidebarVisible === next && target !== next) {
+        zcPrefsPatch({ sidebarVisible: target });
+      }
       zcNavRender();
-      zcNavWrite(expected, next).then(function (res) {
-        if (epoch !== ZC_NAV.epoch) return;   /* 已卸载/重挂：旧代次写回包按丢弃处理 */
-        ZC_NAV.pending = false;
-        if (res && res.ok) {
-          var data = res.data || {};
-          if (typeof data.sidebarVisible === "boolean") ZC_NAV.prefs.sidebarVisible = data.sidebarVisible;
-          if (typeof data.revision === "number" && data.revision >= 0) ZC_NAV.prefs.revision = data.revision;
-          ZC_NAV.prefs.loaded = true;
+    }
+    function zcNavToggleSettled(epoch, prev, next, intentGen, res, replayed) {
+      if (epoch !== ZC_NAV.epoch) return;   /* 已卸载/重挂：unmount 已清在途意图，旧代次回包整体丢弃 */
+      ZC_NAV.pending = false;
+      if (res && res.ok) {
+        var shape = zcPrefsShape(res.data || {});
+        zcPrefsIntentClear("sidebarVisible", intentGen);   /* 本笔已结算：先清意图，自己的回包才校准自己的字段 */
+        if (shape && zcPrefsApply(shape)) {   /* 成功回包同一 reducer（revision 单调，乱序旧回包被拒） */
           zcNavRender();
           return;
         }
-        var code = res && typeof res.code === "string" ? res.code : "unknown";
-        if (code === "conflict") {
-          var shape = zcNavReadShape(res && res.current);
-          if (shape) {
-            ZC_NAV.prefs.sidebarVisible = shape.sidebarVisible;   /* 以 current 为准单次 reconcile */
-            ZC_NAV.prefs.revision = shape.revision;
-            ZC_NAV.prefs.loaded = true;
-            zcNavRender();
-            zcNavToast(zcNavT("toast.conflict"));
-            return;   /* 不自动再写，用户看得到最新值后再决定 */
-          }
-          code = "unknown";   /* 冲突回包损坏：按普通失败回滚 */
-        }
-        ZC_NAV.prefs.sidebarVisible = prev;   /* 回滚到切换前的值 */
+        zcNavToggleConverge(prev, next, intentGen);   /* 回包被拒（乱序旧成功）：零提示，落暂存事实收敛 */
+        return;
+      }
+      var code = res && typeof res.code === "string" ? res.code : "unknown";
+      if (code === "timeout") {
+        /* FIX-012 超时幂等：超时＝结果未知，不按失败盲回滚盲重写——先出清自己的意图，再重读
+           权威快照（community_preferences 进共享 Store 校准）：权威已是目标值（写入其实已生
+           效）→ 静默收敛零重发零提示；确认未落位且用户最新意图仍是本笔 → 重发恰一次（承最
+           新意图，同字段新意图优先——槽位被接管就丢弃）；重读失败（结果仍未知）→ 保持失败
+           口径本地收敛＋提示，但不发任何写——禁止未经确认反复写。写回包迟到由 zcNavWrite 的
+           done 单次结算拦截（timeout 先到即终局），不会走到这里。 */
+        zcPrefsIntentClear("sidebarVisible", intentGen);
         zcNavRender();
-        zcNavToast(zcNavT("toast.fail", { message: zcT(ZC_ERROR_CODES[code] ? "error." + code : "error.unknown") }));
+        var recheck;
+        try { recheck = ZC.api.preferences(); } catch (e) { recheck = null; }   /* 桥缺席：按读失败口径 */
+        if (!(recheck && typeof recheck.then === "function")) {
+          zcNavToggleConverge(prev, next, intentGen);
+          zcNavToast(zcNavT("toast.fail", { message: zcT("error.timeout") }));
+          return;
+        }
+        recheck.then(function (rd) {
+          if (epoch !== ZC_NAV.epoch) return;   /* 已卸载/重挂：迟到的重读回包整体丢弃 */
+          var shape = rd && rd.ok ? zcPrefsShape(rd.data) : null;
+          if (!shape) {   /* 重读失败：结果仍未知——本地收敛＋提示，零写 */
+            zcNavToggleConverge(prev, next, intentGen);
+            zcNavToast(zcNavT("toast.fail", { message: zcT("error.timeout") }));
+            return;
+          }
+          zcPrefsApply(shape);   /* 权威校准共享 Store（意图已清，本字段校准得动；控件随订阅刷新） */
+          zcNavRender();
+          var live = zcPrefsIntentOf("sidebarVisible");
+          var after = zcPrefsSnapshot();
+          if (!replayed && ZC_NAV.intentValue === next && live === null && after.sidebarVisible !== next) {
+            ZC_NAV.pending = true;   /* 重读确认未落位才重发，至多一次（重申乐观值，结算前界面先响应） */
+            var replayGen = zcPrefsIntentSet("sidebarVisible", next);
+            zcPrefsPatch({ sidebarVisible: next });
+            zcNavRender();
+            zcNavWrite(after.revision, next).then(function (res2) {
+              zcNavToggleSettled(epoch, prev, next, replayGen, res2, true);
+            });
+            return;
+          }
+          if (live === null && after.sidebarVisible !== next) {
+            /* 重发不可为（至多一次）且无更新意图接管、仍未落位：终局失败——本地收敛＋提示（零写） */
+            zcNavToggleConverge(prev, next, intentGen);
+            zcNavToast(zcNavT("toast.fail", { message: zcT("error.timeout") }));
+            return;
+          }
+          /* 权威已是目标值（写入其实已生效）或意图已被更新意图接管（它自己会结算）：静默收敛 */
+        }, function () {
+          if (epoch !== ZC_NAV.epoch) return;
+          zcNavToggleConverge(prev, next, intentGen);
+          zcNavToast(zcNavT("toast.fail", { message: zcT("error.timeout") }));
+        });
+        return;
+      }
+      if (code === "conflict") {
+        var current = res && res.current ? zcPrefsShape(res.current) : null;
+        if (current) {
+          zcPrefsIntentClear("sidebarVisible", intentGen);
+          zcPrefsApply(current);   /* 以 current 为准 reconcile：全字段校准共享 Store */
+          zcNavRender();
+          var live = zcPrefsIntentOf("sidebarVisible");
+          var after = zcPrefsSnapshot();
+          if (!replayed && live === null && after.sidebarVisible !== next) {
+            ZC_NAV.pending = true;   /* 重放仍有效的意图恰一次（重申乐观值，结算前界面先响应） */
+            var replayGen = zcPrefsIntentSet("sidebarVisible", next);
+            zcPrefsPatch({ sidebarVisible: next });
+            zcNavRender();
+            zcNavWrite(after.revision, next).then(function (res2) {
+              zcNavToggleSettled(epoch, prev, next, replayGen, res2, true);
+            });
+            return;
+          }
+          zcNavToast(zcNavT("toast.conflict"));
+          return;
+        }
+        code = "unknown";   /* 冲突回包损坏：按普通失败回滚 */
+      }
+      zcNavToggleConverge(prev, next, intentGen);
+      zcNavToast(zcNavT("toast.fail", { message: zcT(ZC_ERROR_CODES[code] ? "error." + code : "error.unknown") }));
+    }
+    function zcNavOnToggle() {
+      if (ZC_NAV.pending) return;   /* 在途防重复 */
+      var epoch = ZC_NAV.epoch;   /* T030：卸载后迟到的写回包整体丢弃（不回滚不渲染不 toast） */
+      var snap = zcPrefsSnapshot();
+      var prev = snap.sidebarVisible === null ? false : snap.sidebarVisible;   /* 首读未落地按缺省隐藏（原口径） */
+      var expected = snap.revision === null ? 0 : snap.revision;   /* 首读未落地猜 0（原口径），其余用共享基准 */
+      var next = !prev;
+      ZC_NAV.intentValue = next;   /* FIX-012：记最新用户意图（超时重发承它） */
+      ZC_NAV.pending = true;
+      var intentGen = zcPrefsIntentSet("sidebarVisible", next);   /* FIX-004：声明在途意图（apply 闸＋回滚归属判定） */
+      zcPrefsPatch({ sidebarVisible: next });   /* 乐观更新，CAS 结果落地前先让界面响应 */
+      zcNavRender();
+      zcNavWrite(expected, next).then(function (res) {
+        zcNavToggleSettled(epoch, prev, next, intentGen, res, false);
       });
     }
     /* ---------- T066「未读提醒」写：community_local 本地布尔（无 CAS，上次写胜） ----------
@@ -6589,11 +6843,14 @@
       ZC_NAV.unreadBar = unreadBtn;
       zcNavRender();
       zcNavUnreadRender();
+      ZC_NAV.unsubPrefs = zcPrefsSubscribe(zcNavRender);   /* FIX-002：Store 变更即刷两处控件 */
       zcNavSync();   /* 启动同步一次 */
     }
     function zcNavUnmount() {
       var s = ZC_NAV;
       s.epoch += 1;   /* T030：卸载即换代，此后到达的读/写回包全部按迟到丢弃 */
+      if (s.unsubPrefs) { s.unsubPrefs(); s.unsubPrefs = null; }   /* FIX-002：Store 订阅随卸载退订（迟到通知不达） */
+      zcPrefsIntentClear("sidebarVisible");   /* FIX-004：在途写意图随卸载清槽（迟到的失败结算不再归此视图） */
       if (s.writeTimer != null) { clearTimeout(s.writeTimer); s.writeTimer = null; }   /* 在途写的超时定时器随卸载清零 */
       if (s.unreadTimer != null) { clearTimeout(s.unreadTimer); s.unreadTimer = null; }   /* T066：同上 */
       if (s.barSwitch && s.barSwitch.parentNode) s.barSwitch.parentNode.removeChild(s.barSwitch);
@@ -6619,9 +6876,10 @@
        顶在列表滚动区上——单独给行加 sticky 会随宿主一起滚走（2026-12-29 真机量测）；快捷建话题行的宿主 #zc-quick-topic（本模块建，
        60 分片往里渲染建话题行；弹幕输入行不在左列，仍留通栏槽 #zc-quick）挂在面板头之后、
        卡片之前，与面板头同为 sticky，列表滚动时保持可见（参考 CL L13083–13137 同款）。折叠＝#zc-app 置 data-zc-left="collapsed"（C21 持久化：挂载经
-       community_preferences 读一次 leftCollapsed 初始化；切换后去抖 300ms 经 community_settings
-       按 CAS 写回——expectedRevision＝当前 revision、sidebarVisible＝投影原值、leftCollapsed＝
-       新值；冲突／失败一律静默，内存折叠态照常生效；≤880 单列时折叠规则由壳层样式决定是否
+       community_preferences 读一次初始化；切换后去抖 300ms 经 community_settings
+       按 CAS 写回——expectedRevision 与 sidebarVisible 都取共享偏好 Store（30-state 的
+       ZC_PREFS，FIX-002：与导航开关同一账本，杜绝旧快照整对象回写覆盖导航字段）、
+       leftCollapsed＝新值；成功与冲突 current 走同一 reducer 全字段校准，失败静默、内存折叠态照常生效；≤880 单列时折叠规则由壳层样式决定是否
        生效；展开钮在详情 OP 卡，由 59 分片渲染、本属性摘除）。
        卡片（参考 .ag-cl-thread-card 同款结构）：首行＝类型图标（tone 着色）＋#n（等宽）＋
        状态徽标（tone 底）＋置顶徽标（仅绑定帖）＋收藏角标＋右侧相对时间；标题两行截断；
@@ -6648,8 +6906,8 @@
        aria-current="true"；重渲染后焦点还给目标卡片。
        生命周期：监听只有 #zc-list 上的 scroll 与 focusout 两个；订阅状态与筛选模型两条通知；
        unmount 全量释放（退订、摘监听、摘自有节点、摘样式、清引用、复位折叠属性、清 fresh 集合、
-       摘掉 #zc-quick-topic 宿主）；定时器只有 C21 的偏好写两处（去抖与超时兜底，
-       句柄登记 ZC_LIST.writeTimer，unmount 清零）；无存储接口。 */
+       摘掉 #zc-quick-topic 宿主）；定时器只有 C21 的偏好写两处（去抖在 writeTimer 槽、请求超时
+       兜底在 reqTimer 槽——FIX-012 两套生命周期，unmount 都清零）；无存储接口。 */
     var ZC_LIST = {
       rendered: 0, scroll: 0, lastKey: null, lastMode: "list",
       savedScroll: 0, savedSelected: null, savedRendered: 0,
@@ -6659,9 +6917,11 @@
       fresh: [],               /* C18：本会话 fresh 帖号集合（建题／回帖落地时登记，unmount 清空） */
       pendingReveal: null,     /* P2-9：深链／外部定位的滚入视口目标（下一次 ready 渲染消费） */
       quickTopicEl: null,      /* C22：快捷建话题行宿主 #zc-quick-topic 的强引（骨架清槽会把它摘出文档，重插靠它） */
-      prefs: { revision: null, sidebarVisible: null, leftCollapsed: false, loaded: false },
       prefsEpoch: 0, writeTimer: null,
-      container: null, unsub: null, unsubFilters: null, unsubFav: null, listeners: [], styleEl: null
+      /* FIX-012：reqTimer 是请求超时兜底 timer 槽（与 writeTimer 去抖槽分离，互不误清）；
+       * prefsIntentValue 记最近一次用户调度的折叠意图值（超时重发承它，不复活旧写载荷）。 */
+      reqTimer: null, prefsIntentValue: undefined,
+      container: null, unsub: null, unsubFilters: null, unsubFav: null, unsubPrefs: null, listeners: [], styleEl: null
     };
     var ZC_LIST_WINDOW = 80;      /* 首屏窗口：最多 80 张卡（参考 LEFT_LIST_PAGE_SIZE 同量级） */
     var ZC_LIST_BATCH = 80;       /* 滚动增量：每次补挂 80 张 */
@@ -6835,20 +7095,26 @@
       else if (app.getAttribute("data-zc-left") === "collapsed") app.removeAttribute("data-zc-left");
     }
     /* ---------- C21 折叠持久化：community_preferences 读一次＋community_settings CAS 写回 ----------
-       读：挂载时一次，{revision, sidebarVisible, leftCollapsed} 落账并按值初始化折叠属性；
-       形状不符／读失败静默保持展开缺省。写：切换后去抖 300ms，直调 callTool（照 53-nav-toggle
-       的 zcNavWrite 写法：zcApiUnwrap 解包保留 error／current、ZC_API_TIMEOUT_MS 超时兜底、
-       代次守卫丢迟到回包）；没读过投影（revision 未知）不猜 CAS 基准，只保持内存态；
-       冲突／失败静默——内存折叠态照常，冲突回包带 current 时只校准 revision 供下次写用。 */
-    function zcListPrefsShape(data) {
-      if (!data || typeof data !== "object") return null;
-      var p = data.preferences && typeof data.preferences === "object" ? data.preferences : data;
-      if (typeof p.revision !== "number" || !(p.revision >= 0) || p.revision % 1 !== 0) return null;
-      return {
-        revision: p.revision,
-        sidebarVisible: typeof p.sidebarVisible === "boolean" ? p.sidebarVisible : null,
-        leftCollapsed: p.leftCollapsed === true
-      };
+       读：挂载时一次，回包进共享偏好 Store（30-state 的 zcPrefsApply，FIX-002：与导航开关
+       同一账本），本模块经 Store 订阅按 leftCollapsed 刷新折叠属性；形状不符／读失败静默
+       保持展开缺省。写：切换后去抖 300ms，直调 callTool（照 53-nav-toggle 的 zcNavWrite
+       写法：zcApiUnwrap 解包保留 error／current、ZC_API_TIMEOUT_MS 超时兜底、代次守卫丢
+       迟到回包）。FIX-004 起载荷走契约 §5.2 的 patch 形态 {expectedRevision, confirmed,
+       patch:{leftCollapsed}}——只写自己的字段，收起状态独立持久化，不再搭 sidebarVisible
+       的整对象回写；没读过投影（revision 未知）不猜 CAS 基准，只保持内存态。去抖调度即
+       声明在途意图（30-state 的 ZC_PREFS_INTENT，风险③：他方回包不回正在途乐观折叠），
+       写发出时换代次；冲突 current 全字段校准后按最新快照重放仍有效的折叠意图恰一次
+       （同字段新意图优先——代次被接管就丢弃旧意图；校准后已是目标值即同步；重放再冲突
+       不再重放），其它失败静默——内存折叠态照常，不重试。
+       FIX-012 超时幂等：每笔写带独立 settled 标志＋意图代次，本笔一旦结算（回包／失败／
+       超时三出口唯一）迟到的旧响应整包丢弃——不按旧代次写态、不再清账。超时是「结果未
+       知」：先出清自己的意图，再重读权威快照（community_preferences 进共享 Store 校准），
+       重读确认「用户最新意图未落位」才重发（载荷承 ZC_LIST.prefsIntentValue 的最新意图值
+       而非旧写载荷，replayed 闸至多一次）；读不动就不写——禁止未经确认反复写。超时兜底
+       timer 挂 reqTimer 槽（与 writeTimer 去抖槽两套生命周期，互不误清），结算路径经
+       .finally 清理并 unref。 */
+    function zcListOnPrefs() {
+      zcListApplyCollapsed(ZC_PREFS.leftCollapsed === true);   /* Store 订阅者：只刷折叠属性，不重画列表 */
     }
     function zcListPrefsLoad() {
       var epoch = ZC_LIST.prefsEpoch;
@@ -6856,52 +7122,93 @@
       try { pending = ZC.api.preferences(); } catch (e) { return; }   /* 桥缺席：保持缺省，不阻塞界面 */
       pending.then(function (res) {
         if (epoch !== ZC_LIST.prefsEpoch) return;   /* 卸载／重挂：迟到读回包丢弃 */
-        var shape = zcListPrefsShape(res && res.ok ? res.data : null);
-        if (!shape) return;
-        ZC_LIST.prefs.revision = shape.revision;
-        if (shape.sidebarVisible !== null) ZC_LIST.prefs.sidebarVisible = shape.sidebarVisible;
-        ZC_LIST.prefs.leftCollapsed = shape.leftCollapsed;
-        ZC_LIST.prefs.loaded = true;
-        zcListApplyCollapsed(shape.leftCollapsed);
+        var shape = zcPrefsShape(res && res.ok ? res.data : null);
+        if (shape) zcPrefsApply(shape);   /* 折叠属性经订阅刷新；重挂同值时挂载处已先回放过 */
       }, function () { /* 读失败静默：内存态照常 */ });
     }
-    function zcListPrefsWrite(collapsed) {
-      if (ZC_LIST.prefs.revision === null || ZC_LIST.prefs.sidebarVisible === null) return;   /* 没读过投影：不猜 CAS 基准 */
+    function zcListPrefsWrite(collapsed, replayed) {
+      var snap = zcPrefsSnapshot();
+      if (snap.revision === null) return;   /* 没读过投影：不猜 CAS 基准（patch 形态无需他字段） */
       var bridge = typeof window !== "undefined" ? window.zcode : null;
       if (!bridge || typeof bridge.callTool !== "function") return;
       var epoch = ZC_LIST.prefsEpoch;
-      var timer = null;
-      var settle = function () {
-        if (ZC_LIST.writeTimer === timer) ZC_LIST.writeTimer = null;
+      var gen = zcPrefsIntentSet("leftCollapsed", collapsed === true);   /* FIX-004：声明在途意图（apply 闸＋重放归属判定） */
+      var timer = null;      /* FIX-012：本笔请求的超时兜底，登记 reqTimer 槽（去抖 timer 在 writeTimer 槽，互不误清） */
+      var settled = false;   /* FIX-012：本笔独立 settled——结算唯一出口，超时后迟到的旧响应整包丢弃 */
+      var release = function () {
+        if (ZC_LIST.reqTimer === timer) ZC_LIST.reqTimer = null;
         if (timer !== null) { clearTimeout(timer); timer = null; }
       };
-      timer = setTimeout(settle, ZC_API_TIMEOUT_MS);   /* 超时兜底：静默放弃，不重试 */
-      ZC_LIST.writeTimer = timer;
+      /* FIX-012 超时＝结果未知：静默清账（意图出清）后先重读权威快照校准 Store；重读确认
+         「用户最新意图未落位」才重发（承最新意图值，至多一次）。读不动就不写——禁止未经
+         确认反复写。 */
+      var onTimeout = function () {
+        if (settled) return;
+        settled = true;
+        release();
+        if (epoch !== ZC_LIST.prefsEpoch) return;   /* 卸载／重挂：迟到超时整体丢弃 */
+        zcPrefsIntentClear("leftCollapsed", gen);   /* 结果未知：先出清自己的意图，权威读才校准得动折叠 */
+        var reading;
+        try { reading = ZC.api.preferences(); } catch (e) { return; }   /* 桥缺席等：结果仍未知，保持现状不写 */
+        reading.then(function (res) {
+          if (epoch !== ZC_LIST.prefsEpoch) return;
+          var shape = zcPrefsShape(res && res.ok ? res.data : null);
+          if (!shape) return;   /* 读失败：结果仍未知，不写 */
+          zcPrefsApply(shape);   /* 权威校准共享 Store（折叠属性经订阅刷新） */
+          var latest = ZC_LIST.prefsIntentValue;   /* 重发承用户最新意图，不复活旧写载荷（旧值可能与最新意图相悖） */
+          var after = zcPrefsSnapshot();
+          if (!replayed && typeof latest === "boolean" && zcPrefsIntentOf("leftCollapsed") === null &&
+              after.leftCollapsed !== latest) {
+            zcListPrefsWrite(latest, true);
+          }
+        }, function () { /* 重读失败静默：结果仍未知，不写 */ });
+      };
+      timer = setTimeout(onTimeout, ZC_API_TIMEOUT_MS);
+      ZC_LIST.reqTimer = timer;
+      if (timer && typeof timer.unref === "function") timer.unref();
       var pending;
       try {
         pending = Promise.resolve(bridge.callTool("community_settings", {
-          expectedRevision: ZC_LIST.prefs.revision,
-          sidebarVisible: ZC_LIST.prefs.sidebarVisible,
-          leftCollapsed: collapsed,
-          confirmed: true
+          expectedRevision: snap.revision,
+          confirmed: true,
+          patch: { leftCollapsed: collapsed === true }
         }));
-      } catch (e) { settle(); return; }
+      } catch (e) { release(); zcPrefsIntentClear("leftCollapsed", gen); return; }
       pending.then(function (res) {
-        if (epoch !== ZC_LIST.prefsEpoch) return;   /* 卸载／重挂：迟到写回包整体丢弃 */
-        settle();
+        if (epoch !== ZC_LIST.prefsEpoch) return;   /* 卸载／重挂：unmount 已清意图，迟到写回包整体丢弃 */
+        if (settled) return;   /* FIX-012：超时已结算（结果未知），迟到的旧响应不写态不清账 */
+        settled = true;
+        zcPrefsIntentClear("leftCollapsed", gen);   /* 本笔结算：先清意图，自己的回包（含冲突 current）才校准折叠 */
         var data = zcApiUnwrap(res);
         if (!data || typeof data !== "object" || data.ok === false) {
-          var current = data && data.current ? zcListPrefsShape(data.current) : null;
-          if (current) ZC_LIST.prefs.revision = current.revision;   /* 冲突只校准基准，不回写内存折叠态 */
+          var current = data && data.current ? zcPrefsShape(data.current) : null;
+          if (current) zcPrefsApply(current);   /* 冲突：current 全字段校准共享 Store（含折叠） */
+          /* FIX-004：重放仍有效的折叠意图恰一次——本笔发出后已有更新意图（槽位被接管）→
+             旧意图丢弃（新写自带新值）；校准后已是目标值 → 已同步；重放本身再冲突 →
+             不再重放。其余失败静默，不重试（口径不变）。 */
+          if (current && !replayed) {
+            var live = zcPrefsIntentOf("leftCollapsed");
+            var after = zcPrefsSnapshot();
+            if (live === null && after.leftCollapsed !== (collapsed === true)) {
+              zcListPrefsWrite(collapsed === true, true);
+            }
+          }
           return;
         }
-        if (typeof data.revision === "number" && data.revision >= 0) ZC_LIST.prefs.revision = data.revision;
+        var shape = zcPrefsShape(data);
+        if (shape) zcPrefsApply(shape);   /* 成功回包同一 reducer：revision 单调，乱序旧回包被拒 */
       }, function () {
         if (epoch !== ZC_LIST.prefsEpoch) return;
-        settle();
-      });
+        if (settled) return;
+        settled = true;
+        zcPrefsIntentClear("leftCollapsed", gen);   /* 网络层失败：静默，意图出清（内存折叠态照常） */
+      }).finally(release).catch(function () { /* 结算路径自吞异常，release 后不产生未处理拒绝 */ });
     }
     function zcListSchedulePrefsWrite(collapsed) {
+      zcPrefsIntentSet("leftCollapsed", collapsed === true);   /* FIX-004：调度即声明在途意图（去抖窗内他方回包不回正乐观折叠） */
+      ZC_LIST.prefsIntentValue = collapsed === true;   /* FIX-012：记最新用户意图（超时重发承它） */
+      /* 只清去抖 timer（writeTimer 槽）——在途写的请求超时兜底在 reqTimer 槽，各归各的生命
+       * 周期（FIX-012：旧实现同槽复用，去抖新调度会误杀在途写的超时兜底） */
       if (ZC_LIST.writeTimer !== null) { clearTimeout(ZC_LIST.writeTimer); ZC_LIST.writeTimer = null; }
       ZC_LIST.writeTimer = setTimeout(function () {
         ZC_LIST.writeTimer = null;
@@ -6913,6 +7220,7 @@
       if (!app) return;
       var collapsed = app.getAttribute("data-zc-left") !== "collapsed";
       zcListApplyCollapsed(collapsed);
+      zcPrefsPatch({ leftCollapsed: collapsed });   /* 乐观进 Store（不动 revision，回包再校准） */
       zcListSchedulePrefsWrite(collapsed);
     }
     /* C22：快捷建话题行的宿主 #zc-quick-topic（参考 quickTopicForm 挂在左列 hubLeft、面板头之下：
@@ -7333,6 +7641,8 @@
       zcListMountStyle();
       ZC_LIST.container = host;
       ZC_LIST.prefsEpoch += 1;   /* C21：新挂载即新代次（旧代在途偏好回包作废） */
+      ZC_LIST.unsubPrefs = zcPrefsSubscribe(zcListOnPrefs);   /* FIX-002：Store 折叠位变更即刷属性 */
+      zcListOnPrefs();   /* 重挂载先用 Store 现值回放折叠（读回包随后校准） */
       zcListPrefsLoad();
       zcListTrack(host, "scroll", zcListOnScroll);
       zcListTrack(host, "focusout", zcListOnFocusOut);
@@ -7350,12 +7660,15 @@
       if (l.unsub) { l.unsub(); l.unsub = null; }
       if (l.unsubFilters) { l.unsubFilters(); l.unsubFilters = null; }
       if (l.unsubFav) { l.unsubFav(); l.unsubFav = null; }   /* T065：favorites 表变更订阅随卸载摘除 */
+      if (l.unsubPrefs) { l.unsubPrefs(); l.unsubPrefs = null; }   /* FIX-002：偏好 Store 订阅随卸载摘除（迟到通知不达） */
+      zcPrefsIntentClear("leftCollapsed");   /* FIX-004：在途折叠写意图随卸载清槽（迟到的失败结算不再归此视图） */
       l.listeners.forEach(function (entry) {
         entry.node.removeEventListener(entry.type, entry.fn);
       });
       l.listeners = [];
       l.prefsEpoch += 1;   /* C21：卸载换代，迟到的偏好读／写回包全部作废 */
       if (l.writeTimer !== null) { clearTimeout(l.writeTimer); l.writeTimer = null; }
+      if (l.reqTimer !== null) { clearTimeout(l.reqTimer); l.reqTimer = null; }   /* FIX-012：请求超时兜底 timer 槽随卸载清零 */
       if (l.container) zcClear(l.container);   /* 摘自有卡片与提示（容器归骨架所有，不摘容器） */
       l.container = null;
       zcListDropQuickTopic();   /* C22：摘掉快捷建话题行宿主（骨架结构语义不变） */
@@ -7377,7 +7690,6 @@
       l.pendingFocus = null;
       l.pendingReveal = null;
       l.fresh = [];   /* C18：fresh 是会话内集合，卸载即清（重挂后不残留描边） */
-      l.prefs = { revision: null, sidebarVisible: null, leftCollapsed: false, loaded: false };
       l.cardEls = [];
     }
     function zcListInit() {
@@ -7402,8 +7714,9 @@
           if (typeof number !== "number" || !(number > 0) || number % 1 !== 0) return;
           ZC_LIST.pendingReveal = number;
         },
-        setCollapsed: function (collapsed) {   /* C21：显式设折叠并走同一持久化链（供 59 展开钮后续接线） */
+        setCollapsed: function (collapsed) {   /* C21：显式设折叠并走同一持久化链（59 展开钮入口） */
           zcListApplyCollapsed(collapsed === true);
+          zcPrefsPatch({ leftCollapsed: collapsed === true });   /* 乐观进 Store：写失败静默时订阅回放不按旧值折回 */
           zcListSchedulePrefsWrite(collapsed === true);
         },
         scrollState: function () {
@@ -11787,6 +12100,10 @@
          发送时刻；话题只有「知道了」），绝不自动重发——浮层仍在 #zc-dialog。
        - 草稿持久化保留（静默防抖 400ms 经 community_draft_get/set/drop，身份键扩展侧取）；「清除草稿」
          按钮与字数计数移除（参考无）。发布成功才 drop。
+       - FIX-015 账号隔离：提交快照冻结提交时刻的身份键（snapshot.identityKey）；结算（成功清稿／
+         失败回填／unknown 恢复／核对确认）时对账当前身份，不一致＝写请求在途期间已换号——跳过
+         一切草稿读写（A 的内容不回填 B 的编辑器、不落 B 的草稿桶、不误删 B 的同键草稿）。
+         身份切换分支（zcComposerOnState）先清内存与编辑器里的旧身份草稿再拉新身份的草稿。
        - 反馈模板／环境信息移出回复编辑器：模板＝抽屉分类下拉，环境＝抽屉勾选（envBlockFrom 纯函数
          白名单不变）。本人评论管理（T072）保留：编辑仍经「公开修改这条评论」确认框、删除仍二次确认
          （Enter 不触发）；unknown 走单条核对三分支。
@@ -12178,6 +12495,14 @@
       if (ZC_COMPOSER.mode === "topic") return "new";
       var issue = zcComposerIssue();
       return issue === null ? "new" : "issue:" + issue;
+    }
+    /* FIX-015 快照归属：提交时刻冻结的身份键与当前身份是否一致（旧快照无该键按原行为兼容）。
+       不一致＝写请求在途期间账号已切换：A 的内容绝不回填／落盘到 B 的草稿桶，也绝不误删
+       B 名下的同键草稿（结算时按「身份已切换」分支跳过一切草稿读写）。 */
+    function zcComposerSnapshotOwned(snapshot) {
+      return snapshot === null || snapshot === undefined ||
+        typeof snapshot.identityKey !== "string" ||
+        snapshot.identityKey === zcComposerIdentityKey();
     }
     function zcComposerSnapshotKey(snapshot) {
       return snapshot && snapshot.kind === "comment" && typeof snapshot.issue === "number" ? "issue:" + snapshot.issue : "new";
@@ -13483,6 +13808,7 @@
       s.sending = true;   /* 本地在途标志先于请求置位：双击不重复提交 */
       snapshot.since = new Date().toISOString();
       snapshot.draftKey = zcComposerDraftKey();   /* 提交时刻的草稿键（留言板回复在 new 键）随快照冻结 */
+      snapshot.identityKey = zcComposerIdentityKey();   /* FIX-015：提交时刻的身份键随快照冻结（结算时对账） */
       zcComposerApplySending();
       var pending;
       try {
@@ -13507,9 +13833,12 @@
         zcComposerSettle(snapshot, { ok: false, code: "network" });
       });
     }
-    /* 失败回填：优先用回包 draft 原样带回；回填后立即按快照帖键持久化。 */
+    /* 失败回填：优先用回包 draft 原样带回；回填后立即按快照帖键持久化。
+       FIX-015：写请求在途期间账号已切换（快照身份键 ≠ 当前身份）则整段跳过——A 的内容
+       绝不回填 B 的编辑器、绝不落 B 的草稿桶（A 的草稿留在 A 自己的桶里）。 */
     function zcComposerRestoreDraft(snapshot, res) {
       var s = ZC_COMPOSER;
+      if (!zcComposerSnapshotOwned(snapshot)) return;
       if (snapshot.kind === "delete") return;
       if (snapshot.kind === "react") return;
       if (snapshot.kind === "edit") { zcComposerReflectDraft(); return; }
@@ -13552,9 +13881,11 @@
         if (snapshot.kind === "topic") {
           var number = res.data && typeof res.data.number === "number" ? res.data.number : null;
           zcComposerCancelDraftTimer();
-          zcComposerDraftDrop("new");   /* 成功才清空：持久层同步删除（内存清空紧随） */
-          s.draft.title = "";
-          s.draft.body = "";
+          if (zcComposerSnapshotOwned(snapshot)) {
+            zcComposerDraftDrop("new");   /* 成功才清空：持久层同步删除（内存清空紧随；FIX-015 换号后不删 B 名下草稿） */
+            s.draft.title = "";
+            s.draft.body = "";
+          }
           s.envChecked = true;   /* 发布成功后环境签名开关复位为缺省（勾选） */
           s.dCat = "feedback";   /* 分类同样只在成功后复位（参考 issueForm.category 同款） */
           if (s.mode === "topic") zcComposerCloseDrawer(true);
@@ -13567,7 +13898,7 @@
               try { ZC.list.markFresh(number); } catch (e) { /* 联动缺席不阻断 */ }
             }
             if (ZC.filters && typeof ZC.filters.reload === "function") {
-              try { ZC.filters.reload({ refresh: true }); } catch (e) { /* 同上 */ }
+              try { zcFgPriorityWrap(ZC.filters.reload({ refresh: true })); } catch (e) { /* 同上；FIX-007 写后优先在途（自动拍让位） */ }
             }
             if (ZC.select && typeof ZC.select === "function") ZC.select(number);
           }
@@ -13594,12 +13925,14 @@
           var number2 = res.data && typeof res.data.number === "number" ? res.data.number : snapshot.issue;
           var url = res.data && typeof res.data.html_url === "string" ? res.data.html_url : null;
           zcComposerCancelDraftTimer();
-          zcComposerDraftDrop(zcComposerSnapshotKeyOf(snapshot));
-          s.draft.body = "";
+          if (zcComposerSnapshotOwned(snapshot)) {   /* FIX-015：换号后不删 B 名下草稿、不清 B 编辑器 */
+            zcComposerDraftDrop(zcComposerSnapshotKeyOf(snapshot));
+            s.draft.body = "";
+            if (s.core && s.core.textarea) s.core.textarea.value = "";
+          }
           if (s.core) zcComposerSwitchMode(s.core, "write");
           zcComposerSetInsertOpen(s.core, false);
           zcComposerReflectDraft();
-          if (s.core && s.core.textarea) s.core.textarea.value = "";
           /* 回帖落地（参考 postMessage 同款）：写入回执就地插进楼层列表并标「刚刚上屏」，不等
              任何后续请求——本地读预算吃紧时评论重拉会被退回，用户就看不到自己刚发的回复 */
           var postedBody = res.data && typeof res.data.body === "string" ? res.data.body : "";
@@ -14392,10 +14725,12 @@
           s.snapshot = null;
           zcComposerCloseDialog();
           zcComposerCancelDraftTimer();
-          zcComposerDraftDrop(zcComposerSnapshotKeyOf(snap));
-          s.draft.body = "";
+          if (zcComposerSnapshotOwned(snap)) {   /* FIX-015：换号后不删 B 名下草稿、不清 B 编辑器 */
+            zcComposerDraftDrop(zcComposerSnapshotKeyOf(snap));
+            s.draft.body = "";
+            if (s.core && s.core.textarea) s.core.textarea.value = "";
+          }
           zcComposerReflectDraft();
-          if (s.core && s.core.textarea) s.core.textarea.value = "";
           zcComposerNotifyDetail("applyComment", {   /* 核对确认已发出：同样就地落地 */
             issue: typeof snap.issue === "number" ? snap.issue : null,
             id: typeof comment.id === "number" ? comment.id : null,
@@ -14442,9 +14777,11 @@
       s.snapshot = null;
       zcComposerCloseDialog();
       zcComposerCancelDraftTimer();
-      zcComposerDraftDrop("new");
-      s.draft.title = "";
-      s.draft.body = "";
+      if (zcComposerSnapshotOwned(snap)) {   /* FIX-015：换号后不删 B 名下草稿、不清 B 编辑器 */
+        zcComposerDraftDrop("new");
+        s.draft.title = "";
+        s.draft.body = "";
+      }
       s.envChecked = true;
       s.dCat = "feedback";
       if (s.mode === "topic") zcComposerCloseDrawer(true);
@@ -14457,7 +14794,7 @@
           try { ZC.list.markFresh(number); } catch (e) { /* 联动缺席不阻断 */ }
         }
         if (ZC.filters && typeof ZC.filters.reload === "function") {
-          try { ZC.filters.reload({ refresh: true }); } catch (e) { /* 同上 */ }
+          try { zcFgPriorityWrap(ZC.filters.reload({ refresh: true })); } catch (e) { /* 同上；FIX-007 写后优先在途（自动拍让位） */ }
         }
       }
     }
@@ -14524,8 +14861,17 @@
         zcComposerExitEdit();
       }
       if (identity !== s.identity) {
+        /* FIX-015 账号隔离：换号（旧身份是 user:* 且新身份不同——含退出回 guest）时先清内存与
+           编辑器里的旧账号草稿——宁可空草稿不可串身份（新身份的草稿回包失败也不残留旧账号内容）。
+           guest→user:<login> 的连接成功不清（同一用户会话，规格钉死「草稿原样」）。 */
+        var crossAccount = typeof s.identity === "string" && s.identity.indexOf("user:") === 0;
         s.identity = identity;
         zcComposerCancelDraftTimer();
+        if (crossAccount) {
+          s.draft.title = "";
+          s.draft.body = "";
+          zcComposerReflectDraft();
+        }
         s.seenIssue = zcComposerIssue();
         if (s.mode !== "topic") zcComposerRenderComposer();
         zcComposerSyncMiniConnect();
@@ -17012,9 +17358,15 @@
          {ok:true,items},{})（与 58-ticker-controls 挂载武装同款），失败静默。聚焦边沿不做这步：
          列表回包本就经 48-filters 的 zcTickerFeedIn 喂池，不再多发 activity。
        · 在途：同一时刻最多一个同步在途（单飞，聚焦与自动共用）；在途时 hidden → abortAll
-         （一次性超时兜底定时器即清），迟到结果由 finish 的 inFlight 守卫静默丢弃；自动拍撞上
-         在途／复检排队让位（顺延一个间隔重排，不叠加）；发前微任务复检页面不可见即放弃本次
-         且不重试（之后的边沿是新的一次）。
+         （一次性超时兜底定时器即清），迟到结果由 finish 的 runId 归属守卫静默丢弃；自动拍撞上
+         在途／复检排队／手动写后优先源让位（顺延一个间隔重排，不叠加）；发前微任务复检页面
+         不可见即放弃本次且不重试（之后的边沿是新的一次）。
+       · runId 归属（FIX-007）：每次触发自增 ZC_FG.runId，finish／reject 闭包捕获归属轮次；
+         只有「runId 相符且 inFlight 仍在」的当前代能清 inFlight、记账、续链——hidden 停止、
+         卸载、换代后的迟到结算整包静默丢弃（不清新代标志、不重排下一拍、不记账、不刷弹幕）。
+       · 手动／写后优先源（复用在途）：手动同步（52-chrome）与写后联动（60-composer／
+         72-pr-submit）经 zcFgPriorityWrap 登记在途窗（extRuns 计数）；自动拍与聚焦边沿遇之让位
+         （不发新拍、不使 gen++ 打断优先源），手动与写后优先于自动拍。
        · 纯度：唯一异步链＝这一条 setTimeout 单链＋复检微任务（跳过与退避都用时间判断与重排，
          不排额外定时器）；零 setInterval、零 DOM 写、零 document 监听（仅一条 ZC.visibility
          订阅）。unmount 退订、清链、全复位＝重挂新会话（自动链不随重挂自启——start() 是 boot
@@ -17022,7 +17374,7 @@
          ZC.fgSync.clock(fn) 注入缝照旧（community-cache 的 options.now 同一先例）。
        接口面：ZC.fgSync = { minIntervalMs(5000＝聚焦冷却), intervalMs(30000), backoffStepsMs,
        start(), stop(), stats(), clock(fn) }；stats() 在既有字段上增 auto（自动拍触发次数）／
-       failedStreak／nextAutoAt，counts 增 auto／skippedSending。 */
+       failedStreak／nextAutoAt，counts 增 auto／skippedSending／skippedPriority。 */
     var ZC_FG_MIN_INTERVAL_MS = 5000;               /* 聚焦冷却（REF FOCUS_SYNC_COOLDOWN_MS） */
     var ZC_FG_AUTO_INTERVAL_MS = 30000;             /* 自动同步节拍 */
     var ZC_FG_BACKOFF_STEPS_MS = [15000, 30000, 60000, 120000, 300000];
@@ -17030,12 +17382,14 @@
     var ZC_FG = {
       clock: null, unsub: null, prev: null,
       inFlight: false, pending: false, stalled: false,
+      runId: 0, extRuns: 0,   /* FIX-007：每轮归属号（只有当前代能清理／续链）；手动写后优先源在途计数 */
       lastSyncAt: 0, lastAttemptAt: 0, backoffUntil: 0,
       failedStreak: 0,
       auto: { started: false, timer: null, nextAutoAt: 0 },
       counts: {
         edges: 0, fired: 0, auto: 0, succeeded: 0, unchanged: 0, degraded: 0, failed: 0, recovered: 0,
-        skippedInterval: 0, skippedBackoff: 0, skippedSearch: 0, skippedSending: 0, abandoned: 0, stopped: 0
+        skippedInterval: 0, skippedBackoff: 0, skippedSearch: 0, skippedSending: 0, skippedPriority: 0,
+        abandoned: 0, stopped: 0
       }
     };
     function zcFgNow() {
@@ -17153,6 +17507,11 @@
       if (!ZC_FG.auto.started) return;
       if (!zcFgPageVisible()) return;   /* 零定时器；visible 边沿续表 */
       if (ZC_FG.inFlight || ZC_FG.pending) { zcFgAutoAfter(ZC_FG_AUTO_INTERVAL_MS); return; }   /* 让位：不叠拍 */
+      if (ZC_FG.extRuns > 0) {
+        ZC_FG.counts.skippedPriority += 1;   /* 手动／写后优先源在途：让位复用在途，不使 gen++ 打断 */
+        zcFgAutoAfter(ZC_FG_AUTO_INTERVAL_MS);
+        return;
+      }
       if (ZC.filters && typeof ZC.filters.mode === "function" && ZC.filters.mode() !== "list") {
         ZC_FG.counts.skippedSearch += 1;   /* 搜索现场不打断：本拍顺延 */
         zcFgAutoAfter(ZC_FG_AUTO_INTERVAL_MS);
@@ -17177,13 +17536,15 @@
     }
     function zcFgAutoFire() {
       ZC_FG.counts.auto += 1;
+      ZC_FG.runId += 1;
+      var myRun = ZC_FG.runId;   /* FIX-007：每轮归属号——只有当前代能清理／记账／续链 */
       ZC_FG.inFlight = true;
       ZC_FG.lastAttemptAt = zcFgNow();
       ZC_FG.counts.fired += 1;
       var finish = function (outcome) {
-        if (!ZC_FG.inFlight) return;   /* 已被 hidden 停止：结果静默丢弃 */
+        if (myRun !== ZC_FG.runId || !ZC_FG.inFlight) return;   /* 已换代或已被 hidden 停止：迟到结果整包静默丢弃（不清新代 inFlight、不重排下一拍、不记账） */
         ZC_FG.inFlight = false;
-        if (!outcome || typeof outcome.ok !== "boolean") { zcFgAutoAfter(ZC_FG_AUTO_INTERVAL_MS); return; }   /* 迟到代次：不计账，链照续 */
+        if (!outcome || typeof outcome.ok !== "boolean") { zcFgAutoAfter(ZC_FG_AUTO_INTERVAL_MS); return; }   /* 非布尔结算形状（防御回退）：不计账，链照续；取消形状 {ok:false,code:"cancelled"} 走 zcFgSettle 的 cancelled 静默分支（FIX-006 后迟到代次必以此结算） */
         zcFgSettle(outcome, "auto");
       };
       var pending;
@@ -17197,7 +17558,7 @@
         return;
       }
       pending.then(finish, function () {
-        if (!ZC_FG.inFlight) return;
+        if (myRun !== ZC_FG.runId || !ZC_FG.inFlight) return;   /* 同上：拒绝迟到只归属当前代 */
         ZC_FG.inFlight = false;
         ZC_FG.counts.failed += 1;
         ZC_FG.failedStreak += 1;
@@ -17230,11 +17591,23 @@
       ZC_FG.pending = false;
       zcFgAutoPause();
     }
+    /* ---------- 手动／写后优先源（FIX-007 复用在途）----------
+       手动同步（52-chrome）与写后联动（60-composer／72-pr-submit）的刷新不持本模块 inFlight，
+       但自动拍／聚焦边沿必须让位：此时发新拍会 gen++ 打断优先源（手动结果被取消吞掉、写后
+       列表不落地）。登记窗口＝优先源 Promise 生存期（FIX-006 契约：必然有限结算，计数必然
+       归零）；计数而非布尔（写后可并发多笔），归零钳 0。 */
+    function zcFgPriorityWrap(pending) {
+      if (!(pending && typeof pending.then === "function")) return pending;
+      ZC_FG.extRuns += 1;
+      var done = function () { if (ZC_FG.extRuns > 0) ZC_FG.extRuns -= 1; };
+      pending.then(done, done);
+      return pending;
+    }
     /* 聚焦边沿触发：检查全部窗口（退避 → 冷却；恢复路径只豁免冷却），任一不过即静默跳过；
        全过才排一个复检微任务（每边沿至多这一个异步动作）。 */
     function zcFgEdge() {
       ZC_FG.counts.edges += 1;
-      if (ZC_FG.inFlight || ZC_FG.pending) return;   /* 同一时刻最多一个前台同步在途 */
+      if (ZC_FG.inFlight || ZC_FG.pending || ZC_FG.extRuns > 0) return;   /* 同一时刻最多一个前台同步在途（含手动／写后优先源：让位复用在途） */
       if (ZC.filters && typeof ZC.filters.mode === "function" && ZC.filters.mode() !== "list") {
         ZC_FG.counts.skippedSearch += 1;   /* 搜索现场不打断：列表取数会整组替换搜索结果 */
         return;
@@ -17268,13 +17641,15 @@
       });
     }
     function zcFgFire() {
+      ZC_FG.runId += 1;
+      var myRun = ZC_FG.runId;   /* FIX-007：每轮归属号——只有当前代能清理／记账 */
       ZC_FG.inFlight = true;
       ZC_FG.lastAttemptAt = zcFgNow();
       ZC_FG.counts.fired += 1;
       var finish = function (outcome) {
-        if (!ZC_FG.inFlight) return;   /* 已被 hidden 停止：结果静默丢弃 */
+        if (myRun !== ZC_FG.runId || !ZC_FG.inFlight) return;   /* 已换代或已被 hidden 停止：迟到结果整包静默丢弃（不清新代 inFlight、不记账） */
         ZC_FG.inFlight = false;
-        if (!outcome || typeof outcome.ok !== "boolean") return;   /* 代次过期等无结果回包：不计账 */
+        if (!outcome || typeof outcome.ok !== "boolean") return;   /* 非布尔结算形状（防御回退）：不计账；取消形状走 zcFgSettle 的 cancelled 静默分支 */
         zcFgSettle(outcome, "edge");
       };
       var pending;
@@ -17287,7 +17662,7 @@
         return;
       }
       pending.then(finish, function () {
-        if (!ZC_FG.inFlight) return;
+        if (myRun !== ZC_FG.runId || !ZC_FG.inFlight) return;   /* 同上：拒绝迟到只归属当前代 */
         ZC_FG.inFlight = false;
         ZC_FG.counts.failed += 1;
         ZC_FG.failedStreak += 1;
@@ -17332,8 +17707,11 @@
       if (state !== "visible") { zcFgStop(); return; }   /* hidden／closed：立即停止（含自动拍清表） */
       if (wasHidden) {
         zcFgEdge();      /* 聚焦同步：仅 hidden→visible 边沿触发 */
-        zcFgAutoArm();   /* 自动链续表：剩余时间／过期补拍／整间隔 */
       }
+      /* 自动链续表（FIX-016）：任一→visible 边沿都续表——hidden 边沿续剩余／过期补拍；
+         closed（pagehide，bfcache 回迁 pageshow 复活）边沿同样必须复活单链，否则回迁后
+         30 秒自动同步永久停摆（稳态 0 定时器）。已在表不重排（zcFgAutoArm 幂等）。 */
+      zcFgAutoArm();
     }
     function zcFgInit() {
       /* 接口面：stats() 只读快照（测试与调试）；clock(fn) 测试注入口（null 恢复 Date.now）；
@@ -17365,6 +17743,8 @@
       ZC_FG.inFlight = false;
       ZC_FG.pending = false;
       ZC_FG.stalled = false;
+      ZC_FG.runId += 1;   /* 会话作废：遗留闭包的迟到结算一律按旧代丢弃 */
+      ZC_FG.extRuns = 0;
       ZC_FG.lastSyncAt = 0;
       ZC_FG.lastAttemptAt = 0;
       ZC_FG.backoffUntil = 0;
@@ -17372,7 +17752,8 @@
       zcFgAutoStop();
       ZC_FG.counts = {
         edges: 0, fired: 0, auto: 0, succeeded: 0, unchanged: 0, degraded: 0, failed: 0, recovered: 0,
-        skippedInterval: 0, skippedBackoff: 0, skippedSearch: 0, skippedSending: 0, abandoned: 0, stopped: 0
+        skippedInterval: 0, skippedBackoff: 0, skippedSearch: 0, skippedSending: 0, skippedPriority: 0,
+        abandoned: 0, stopped: 0
       };
     }
     /* 登记位＝缺省追加（66-favorites 之后、90-boot 的 shell 之前）：逆序卸载时 shell 最先、
@@ -17401,7 +17782,11 @@
        纯度：零定时器、零观察器、零 DOM 监听、零存储；唯一网络是经 ZC.api.call 的
        community_status（桥工具，非直连）。接口面 ZC.identity = {refresh, keyOf, current} 供测试
        与后续分片使用。 */
-    var ZC_IDENTITY = { gen: 0, live: false, pending: false, caught: false };
+    var ZC_IDENTITY = { gen: 0, live: false, pending: false, caught: false, gestures: 0, statusBaseline: undefined };
+    /* FIX-015 账号隔离：手势代次（gestures）——login／oauth 回包真正改写身份时递增。
+       community_status 是快照（非手势事实）：快照发出时记下手势基线（statusBaseline），
+       回包在 40-api 钩子与本模块两条并入路径上都按「基线 === 当前手势代次」对账，不一致即
+       丢弃——A 的迟到快照不得把身份翻回 A、退出后的迟到快照不得复活 user 身份。 */
     /* 读链补问白名单：扩展侧会先自动接入 gh 的读工具（首个回包结算后可能需要补一次身份快照）。
        community_status／login／oauth 自带身份并入，不在此列；community_status 工具恒零 gh 不变。 */
     var ZC_IDENTITY_READS = { community_list: 1, community_index: 1, community_detail: 1, community_comments: 1,
@@ -17428,13 +17813,33 @@
       if (ZC_STATE.communityIdentity === key) return;   /* 等值：不 zcSetState、零重画 */
       zcSetState({ communityIdentity: key });
     }
+    /* ---- 快照新鲜度（FIX-015）：community_status 回包在手势基线不符时按陈旧丢弃。
+       40-api 钩子与本模块 refresh 两条并入路径共用同一判定；基线在快照发出时登记、
+       并入（或作废）后清空。其他分片直发的 community_status（55-participation）在没有
+       在途基线时按现状并入，行为不变。---- */
+    function zcIdentitySnapshotStale() {
+      var s = ZC_IDENTITY;
+      return s.statusBaseline !== undefined && s.statusBaseline !== s.gestures;
+    }
     /* ---- 并入：绝不抛、绝不改 result；name 白名单外零动作 ---- */
     function zcIdentityAbsorb(name, result) {
       try {
         var data = result && typeof result === "object" ? result.data : null;
         /* T061：community_oauth 的 authorized 回包带身份快照（identityKey），与 login／status 同款并入 */
         if (name === "community_login" || name === "community_status" || name === "community_oauth") {
-          if (data && typeof data === "object") zcIdentityApply(zcIdentityKeyOf(data));
+          if (data && typeof data === "object") {
+            if (name === "community_status") {
+              /* FIX-015：基线不符＝手势已改写身份——陈旧快照丢弃；基线保持「投毒」直到下一次
+                 快照发出（同一回包的两条并入路径都不得通过，手势前发出的其它快照同样作废） */
+              if (zcIdentitySnapshotStale()) return;
+              ZC_IDENTITY.statusBaseline = undefined;
+            }
+            var before = ZC_STATE.communityIdentity;
+            zcIdentityApply(zcIdentityKeyOf(data));
+            /* FIX-015：login／oauth 是用户手势事实，真正改写身份即推进手势代次
+               （status 是快照不计数——它由 statusBaseline 在途对账管辖） */
+            if (name !== "community_status" && ZC_STATE.communityIdentity !== before) ZC_IDENTITY.gestures += 1;
+          }
         } else if (name === "community_comment_verify") {
           if (data && typeof data === "object" && data.switched === true) zcIdentityRefresh();   /* 账号切换：补一次快照 */
         }
@@ -17451,7 +17856,10 @@
       ZC_IDENTITY.caught = true;
       zcIdentityRefresh();
     }
-    /* ---- 拉取：单飞（当前代次在途不重复发）；回包经 absorb；迟到回包按挂载代次丢弃 ---- */
+    /* ---- 拉取：单飞（当前代次在途不重复发）；回包经 absorb；迟到回包按挂载代次丢弃；
+       FIX-015：发出快照时登记手势基线，结算时两条并入路径都按基线对账——在途期间身份被
+       login／oauth 手势改写（gestures 变化）则快照作废：A 的迟到快照不翻回旧账号、
+       退出后的迟到快照不复活 user 身份 ---- */
     function zcIdentityRefresh() {
       var s = ZC_IDENTITY;
       if (s.pending) return;
@@ -17462,11 +17870,12 @@
       } catch (e) {
         return;   /* 桥缺席／调用被拒：静默，身份保持现状 */
       }
+      s.statusBaseline = s.gestures;   /* FIX-015：快照基线＝发出时的手势代次 */
       s.pending = true;
       pending.then(function (res) {
         if (gen !== s.gen) return;   /* 卸载后的迟到回包：丢弃，不动新代次的单飞闸 */
         s.pending = false;
-        zcIdentityAbsorb("community_status", res);
+        zcIdentityAbsorb("community_status", res);   /* 陈旧判定在 absorb 内（与 40-api 钩子同规） */
       }, function () {
         if (gen !== s.gen) return;
         s.pending = false;   /* 失败不改身份（normalize 失败态无身份字段时 absorb 亦不动） */
@@ -18297,7 +18706,7 @@
             try { ZC.list.markFresh(number); } catch (e) { /* 联动缺席不阻断 */ }
           }
           if (ZC.filters && typeof ZC.filters.reload === "function") {
-            try { ZC.filters.reload({ refresh: true }); } catch (e) { /* 同上 */ }
+            try { zcFgPriorityWrap(ZC.filters.reload({ refresh: true })); } catch (e) { /* 同上；FIX-007 写后优先在途（自动拍让位） */ }
           }
           if (typeof ZC.select === "function") ZC.select(number);
         }
@@ -18617,7 +19026,7 @@
        补发一次 reload({refresh:true})（壳据 silentLoad 标记保持已展示列表，不闪骨架）；此后
        的重试／手动同步一律 zcRetry＝reload({refresh:true}) 强制共享刷新。
        宿主桥缺席直接落 unsupported 错误态，不猜任何数据；重试＝重新走一遍取数，代次自增，
-       旧代次的迟到回包直接丢弃。 */
+       旧代次的迟到回包按取消结算（不落地不渲染，Promise 必然有限结算）。 */
     var ZC_BOOT = { done: false };
     function zcApplyContext(bridge) {
       var ctx = bridge && typeof bridge.hostContext === "object" ? bridge.hostContext : null;
@@ -18650,7 +19059,8 @@
     /* ---------- 取数入口（A1）----------
        zcRetry＝手动同步／重试的统一转发：reload({refresh:true}) 强制共享刷新（工具层走条件
        请求链，If-None-Match 锚；304 便宜地续新鲜窗、unchanged 不覆盖数据）。返回结果 Promise
-       （{ok,source,unchanged,items,degraded,…}；迟到代次 resolve(undefined)），调用方可忽略。
+       （{ok,source,unchanged,items,degraded,…}；迟到代次按取消结算 {ok:false,code:"cancelled"}，
+       必然有限结算——FIX-006），调用方可忽略。
        首屏不走这里：zcBoot 先不带 refresh 取一次（缓存秒开），回包 source==="cache" 才静默
        补发一次本函数（契约「首开缓存后同步」的第二步）。 */
     function zcRetry() {

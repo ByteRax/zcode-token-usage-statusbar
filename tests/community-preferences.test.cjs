@@ -207,7 +207,9 @@ test("静态守卫：源码含字面量 sidebarVisible: false，无 eval/定时�
   }
   assert.ok(!source.includes("elvisc06/antigravity-context-viewer"));
   assert.ok(!source.includes("#161"));
-  assert.deepEqual(Object.keys(prefs).sort(), ["DEFAULTS", "createPreferences", "normalize", "parsePrefsText", "resolveWrite", "serializePrefs"]);
+  // FIX-003（2027-01-02）：模块新增导出 resolvePatch（字段级 CAS 补丁决策纯函数），导出面断言同步——
+  // 本卡唯一合法行为变更，其余守卫（banned 串、字面量正则）原样。
+  assert.deepEqual(Object.keys(prefs).sort(), ["DEFAULTS", "createPreferences", "normalize", "parsePrefsText", "resolvePatch", "resolveWrite", "serializePrefs"]);
 });
 
 // ---------------------------------------------------------------------------

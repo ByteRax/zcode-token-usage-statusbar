@@ -366,7 +366,8 @@ test('浮层内「在左侧导航显示」由 nav-toggle 接管：真实可用�
   await flush();
   const calls = callsOf(view, 'community_settings');
   assert.equal(calls.length, 1, '点击恰一次 CAS 写');
-  assert.deepEqual(calls[0].input, { expectedRevision: 5, sidebarVisible: false, confirmed: true });
+  /* FIX-004 起导航写走字段级 patch 形态（契约 §5.2）：只声明 sidebarVisible，不携带整对象 */
+  assert.deepEqual(calls[0].input, { expectedRevision: 5, confirmed: true, patch: { sidebarVisible: false } });
   assert.ok(sw.getAttribute('aria-checked') === 'false', '成功回包为准刷新');
   const bar = view.el('zc-nav-switch');
   assert.ok(bar.getAttribute('aria-checked') === 'false', '工具栏开关同拍同步');

@@ -289,7 +289,7 @@
       });
       return { threads: threads, openIssues: openIssues, openPrs: openPrs };
     }
-    /* settled(result, known)：result 为空且 known（迟到旧代次回包）＝静默收尾；未知拒绝＝失败口径 */
+    /* settled(result, known)：取消（code=cancelled，含迟到旧代次的取消结算）与空结果均静默收尾；未知拒绝＝失败口径 */
     function zcChromeSyncSettle(result, known) {
       var s = ZC_CHROME;
       if (!s.syncing || s.syncSettled) return;
@@ -324,6 +324,7 @@
       var res = typeof zcRetry === "function" ? zcRetry() : null;
       if (res && typeof res.then === "function") {
         s.syncViaPromise = true;
+        zcFgPriorityWrap(res);   /* FIX-007 手动优先：登记在途窗，自动拍／聚焦边沿让位（复用在途，不使 gen++ 打断手动） */
         res.then(function (r) { zcChromeSyncSettle(r || null, true); }, function () { zcChromeSyncSettle(null, false); });
       }
     }

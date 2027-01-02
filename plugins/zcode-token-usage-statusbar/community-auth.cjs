@@ -25,6 +25,9 @@
 //     页面文案引导 GitHub Settings → Applications）。
 //   - 检查结果新鲜度 60 秒（now() 注入）：窗口内 verify() 复用上次结果，不重复拉起 gh；
 //     OAuth 连接态绕过新鲜窗（内存快照零成本且永不陈旧）。
+//   - FIX-015 账号隔离：会话纪元（sessionEpoch）在显式连接成功／断开／账号切换时递增；
+//     在途的 gh auth token 回包与 autoConnect 探测回包按发起时纪元对账，纪元已变即丢弃——
+//     A 会话的迟到响应不写进 B 会话（令牌不串缓存、会话身份不被陈旧探测翻回）。
 // T047 按 A09 复核建议加固三处（evidence/T046-4d398040e735/A09.md §四.3/4、§八.2）：
 //   ① login 白名单 ^[A-Za-z0-9-]{1,39}$（GitHub 服务端字符集）：不合即 bad_json，防日志注入；
 //   ② avatar_url 主机白名单（github.com / avatars.githubusercontent.com 的 https 形态），白名单外
@@ -176,6 +179,10 @@ function createCommunityAuth(options) {
   let tokenRejected = false; // 服务端 401 拒绝闸：置位后 readToken 恒 null（后续请求回匿名），重连／断开解除
   let autoOff = false;     // 本进程显式断开位：置位后 autoConnect 不再自动接入（显式连接成功解除；不落盘）
   let autoInFlight = null; // autoConnect 在途去重：并发首读共享同一次探测
+  /* 会话纪元（FIX-015 账号隔离）：显式连接成功／断开／账号切换时递增。在途的异步结果
+   * （gh auth token 回包、autoConnect 探测回包）发起时记下纪元，结算时纪元已变即丢弃——
+   * A 会话的迟到响应绝不写进 B 会话（令牌不串缓存、身份不被陈旧探测翻回）。 */
+  let sessionEpoch = 0;
 
   // 日志只含错误码与公开 login（login 是公开信息），不含任何凭证形态字符串与 stderr 原文。
   function logLine(code, login) {
@@ -248,6 +255,7 @@ function createCommunityAuth(options) {
       state = "guest";   // 账号切换：先清空已连接会话，调用方据此失效按身份隔离的缓存与草稿
       ghToken = null;    // 旧账号的令牌缓存一并作废（下一账号重新取）
       tokenRejected = false;
+      sessionEpoch += 1; // FIX-015：旧会话终结——在途的旧会话异步结果（令牌／探测）结算时据此丢弃
     }
     identity = copyIdentity(result.identity);
     return { ok: true, switched, identity: copyIdentity(result.identity) };
@@ -277,12 +285,16 @@ function createCommunityAuth(options) {
 
   // 用户主动连接：confirmed 必须 === true；总是真探测（用户刚完成 gh 登录时缓存不可信），
   // 成功才置 connected 并存身份；切号时经 reconcile 发出 switched 信号；
-  // 成功同时解除 autoOff（显式连接是用户对「连接」的最新意图，恢复自动接入资格）。
+  // 成功同时解除 autoOff（显式连接是用户对「连接」的最新意图，恢复自动接入资格）并递增
+  // 会话纪元（FIX-015：在途的旧 autoConnect 探测／旧令牌回包结算时据此丢弃，不覆盖新会话）。
   async function connect(input) {
     const req = input && typeof input === "object" && !Array.isArray(input) ? input : {};
     if (req.confirmed !== true) return { ok: false, error: "invalid_input" };
     const out = adopt(await probeLive());
-    if (out.ok) autoOff = false;
+    if (out.ok) {
+      autoOff = false;
+      sessionEpoch += 1;
+    }
     return out;
   }
 
@@ -296,7 +308,12 @@ function createCommunityAuth(options) {
     if (state === "connected") return Promise.resolve({ ok: true, switched: false, identity: copyIdentity(identity) });
     if (autoOff) return Promise.resolve({ ok: false, error: "disconnected" });
     if (autoInFlight === null) {
-      const task = probeFresh().then((result) => (autoOff ? { ok: false, error: "disconnected" } : adopt(result)));
+      const myEpoch = sessionEpoch;   // FIX-015：探测期间发生显式连接／换号则结果作废（断开优先于纪元判定）
+      const task = probeFresh().then((result) => {
+        if (autoOff) return { ok: false, error: "disconnected" };
+        if (myEpoch !== sessionEpoch) return { ok: false, error: "superseded" };
+        return adopt(result);
+      });
       autoInFlight = task;
       const clear = () => { if (autoInFlight === task) autoInFlight = null; };
       task.then(clear, clear);
@@ -320,6 +337,7 @@ function createCommunityAuth(options) {
     viaOauth = false;
     tokenRejected = false;
     autoOff = true;
+    sessionEpoch += 1;   // FIX-015：退出终结当前会话——在途的令牌回包／探测结算时据此丢弃
     return { ok: true };
   }
 
@@ -348,6 +366,7 @@ function createCommunityAuth(options) {
     if (oauthIdentity() !== null) return null;   // OAuth 记录在场：令牌归 OAuth 链，绝不出 gh 令牌
     if (tokenRejected) return null;              // 服务端已拒绝过本会话令牌：后续请求回匿名
     if (ghToken !== null) return ghToken;        // 内存缓存命中：不再拉起 gh
+    const myEpoch = sessionEpoch;                // FIX-015：令牌属于发起时的会话，换号／退出后回包作废
     const token = await new Promise((resolve) => {
       let settled = false;
       const done = (value) => { if (!settled) { settled = true; resolve(value); } };
@@ -358,6 +377,7 @@ function createCommunityAuth(options) {
             if (error) { logLine(classify(error, "")); done(null); return; }
             const raw = String(stdout == null ? "" : stdout).trim();
             if (!TOKEN_PATTERN.test(raw)) { logLine("token_bad_shape"); done(null); return; }
+            if (myEpoch !== sessionEpoch) { done(null); return; }   // 迟到回包：不缓存不透出（旧账号令牌绝不进新会话）
             done(raw);
           });
       } catch (e) {
@@ -366,6 +386,8 @@ function createCommunityAuth(options) {
       }
     });
     if (token === null) return null;
+    if (myEpoch !== sessionEpoch) return null;   // await 续体前纪元已变（同一轮内换号／退出）：回调内的对账不够，这里再对一次——同样不缓存不透出
+    if (tokenRejected) return null;              // 在途期间同账号令牌已被服务端 401 拒绝（clearToken 置闸）：已拒令牌不写回缓存
     ghToken = token;
     logLine("token_ok");
     return ghToken;

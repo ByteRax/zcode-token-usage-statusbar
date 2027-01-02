@@ -1,7 +1,9 @@
 "use strict";
 // tests/community-github-search.test.cjs —— T041 搜索端点回归（specs/community-bridge-contract.md
 // §6.2「搜索客户端契约」）。全部注入假 transport 与假时钟，零真实网络、零真实定时等待。
-// 覆盖：查询串逐字符（固定 repo 限定符前置 + 特殊字符编码矩阵：引号/括号/+/＃/@/反斜杠/emoji/CJK）、
+// 覆盖：查询串逐字符（固定 repo 限定符前置——FIX-009 起缺省 kind=all 不附加 is:issue，
+// kind 车道矩阵详见 tests/community-fix/FIX-009.test.cjs +
+// 特殊字符编码矩阵：引号/括号/+/＃/@/反斜杠/emoji/CJK）、
 // repo: 限定符拒绝零请求零预算、state/page/perPage 规范化矩阵、total_count/incomplete_results/
 // hasNext/totalPages（Link 头优先、totalCount 兜底）、搜索预算 10 次/分钟（容量=配额、滴灌 6s、
 // 与读预算互不影响）、403 限流头→limited、422 全限定符→client、坏 JSON→bad_json、
@@ -17,7 +19,9 @@ const MODULE_PATH = path.join(__dirname, "..", "plugins", "zcode-token-usage-sta
 const gh = require(MODULE_PATH);
 const { createGithubClient, createRateGate, classifyFailure, SEARCH_RATE } = gh;
 
-const REPO_QUAL = "repo%3AByteRax%2Fzcode-token-usage-statusbar%20is%3Aissue";
+/* FIX-009 起缺省 kind=all：固定 repo 限定符后不再硬拼 is:issue（话题与 PR 都搜），
+ * 本常量随之只含仓库限定——旧值（…%20is%3Aissue）锁的是被修复的缺陷行为。 */
+const REPO_QUAL = "repo%3AByteRax%2Fzcode-token-usage-statusbar";
 const TICK = () => new Promise((resolve) => setImmediate(resolve));
 
 function fakeClock(start) {
@@ -63,7 +67,7 @@ const RAW_HIT = {
 
 /* ---------------------------------------------------------------- 路径与编码 */
 
-test("T01 查询串逐字符：缺省参数、固定 repo 限定符前置、搜索词只追加一项", async () => {
+test("T01 查询串逐字符：缺省参数（kind=all 不带 is:issue，FIX-009）、固定 repo 限定符前置、搜索词只追加一项", async () => {
   const transport = mockTransport(searchOk());
   const client = createGithubClient({ transport: transport });
   const result = await client.searchIssues({ q: "hello world" });
@@ -71,7 +75,9 @@ test("T01 查询串逐字符：缺省参数、固定 repo 限定符前置、搜�
   assert.equal(transport.calls.length, 1);
   assert.equal(transport.calls[0].method, "GET");
   assert.equal(transport.calls[0].path,
-    "/search/issues?q=" + REPO_QUAL + "%20hello%20world&page=1&per_page=50");
+    "/search/issues?q=" + REPO_QUAL + "%20hello%20world&page=1&per_page=50",
+    "缺省不再附加 is:issue（否则全仓搜索永远搜不到 PR）");
+  assert.ok(!transport.calls[0].path.includes("is%3Aissue"), "缺省查询串无 is:issue");
   assert.equal(transport.calls[0].headers["Authorization"], undefined, "游客模式无 Authorization");
   assert.equal(transport.calls[0].headers["X-GitHub-Api-Version"], "2022-11-28");
 });

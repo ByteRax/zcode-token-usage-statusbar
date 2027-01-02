@@ -44,6 +44,7 @@ const OPEN_REQ_FILE_RE = /^community-req-(\d{12})-([0-9a-f]{32})\.json$/;
 const OPEN_REQ_TTL_MS = 15000;          // 与主进程 COMMUNITY_REQ_TTL_MS 同值，各自声明不改全局常量
 const OPEN_ERROR_CODES = ["not-declared", "invalid-input", "disposed", "host-unavailable", "internal"];   // 宿主错误码原样回传（契约 §3.5）
 const HANDLED_MAX = 128;                // 最近处理过的 requestId 内存表上限（防同一文件被轮询拍重放）
+const OPEN_SCAN_EXTRA_MAX = 2;          // FIX-013：单飞批结束后补扫轮数上限（在途触发的有界合并，持续写入不忙等）
 
 /* ---------- 工具层常量（契约 §6／§6.2）---------- */
 const ISSUE_MAX = 2147483647;           // 帖号上限：31 位有符号正整数（与 community-write 同值）
@@ -111,6 +112,7 @@ function createCommunityMount(ctx, deps) {
   let lastError = null;
   let unsubRuntime = null;              // 运行目录事件订阅的退订函数
   let scanning = false;                 // 单飞：同一时刻只处理一批打开请求
+  let scanDirty = false;                // FIX-013：扫描在途时到达的触发合并进此标记，批末有界补扫（事件不丢）
   let deepLink = null;                  // T073：深链目标保留投影（views.open 成功后设置；null＝无目标）
   const handled = [];                   // 最近处理过的 requestId（有界）
 
@@ -1130,16 +1132,27 @@ function createCommunityMount(ctx, deps) {
       },
     },
     /* 偏好 CAS 写（契约 §5.2）：confirmed 必须 true；成功回新 revision，冲突回 conflict＋current。
-     * T071：leftCollapsed 可选（boolean，缺省＝保持原值；无原值按 false）。 */
+     * T071：leftCollapsed 可选（boolean，缺省＝保持原值；无原值按 false）。
+     * FIX-003：可选 patch 入参（字段级白名单补丁，{sidebarVisible?, leftCollapsed?} 均 boolean、
+     * 非空）——与顶层 sidebarVisible／leftCollapsed 互斥（禁止字段混用），只合并传入字段、
+     * 其余字段与未知字段原样保留；形状校验在服务端 community-preferences 的 resolvePatch。
+     * 旧整对象调用（不带 patch 键）行为逐字节不变。 */
     community_settings: {
       description: "Write the community sidebar preference with compare-and-set semantics",
-      inputSchema: schema({ expectedRevision: { type: "integer", minimum: 0 }, sidebarVisible: { type: "boolean" }, leftCollapsed: { type: "boolean" }, confirmed: { type: "boolean" } },
+      inputSchema: schema({ expectedRevision: { type: "integer", minimum: 0 }, sidebarVisible: { type: "boolean" }, leftCollapsed: { type: "boolean" }, confirmed: { type: "boolean" },
+        patch: { type: "object", properties: { sidebarVisible: { type: "boolean" }, leftCollapsed: { type: "boolean" } }, additionalProperties: false } },
         ["expectedRevision", "sidebarVisible", "confirmed"]),
       async run(input) {
         try {
-          if (!strictInput(input, ["expectedRevision", "sidebarVisible", "confirmed", "leftCollapsed"])) return fail("invalid_input");
+          if (!strictInput(input, ["expectedRevision", "sidebarVisible", "confirmed", "leftCollapsed", "patch"])) return fail("invalid_input");
           if (!prefs) return fail("write_failed");
-          const out = prefs.write({ expectedRevision: input.expectedRevision, sidebarVisible: input.sidebarVisible, leftCollapsed: input.leftCollapsed, confirmed: input.confirmed });
+          let out;
+          if (input.patch !== undefined) {
+            if (input.sidebarVisible !== undefined || input.leftCollapsed !== undefined) return fail("invalid_input");
+            out = prefs.patch({ expectedRevision: input.expectedRevision, confirmed: input.confirmed, patch: input.patch });
+          } else {
+            out = prefs.write({ expectedRevision: input.expectedRevision, sidebarVisible: input.sidebarVisible, leftCollapsed: input.leftCollapsed, confirmed: input.confirmed });
+          }
           if (out.ok && typeof d.onPreferencesChanged === "function") {
             try {
               d.onPreferencesChanged({ sidebarVisible: out.sidebarVisible === true, revision: out.revision, leftCollapsed: out.leftCollapsed === true });
@@ -1954,9 +1967,19 @@ function createCommunityMount(ctx, deps) {
     handled.push(id);
     if (handled.length > HANDLED_MAX) handled.splice(0, handled.length - HANDLED_MAX);
   }
-  function anyReady() {
-    for (const v of openViews) { if (readyViews.has(v)) return true; }
-    return false;
+  /* FIX-011（契约 §3.3／§4.1／§4.3）：opened ACK 的 ready 位只折「与本次打开请求对应的实例」的就绪。
+   * 归属：open 期间新登记的实例＝本次打开目标（宿主新窗新开必经 onDidOpen，取最新一个）；
+   * 无新实例（宿主复用聚焦旧标签）时仅在恰有一个存活实例时归属它——单实例下「最近一次 open 的
+   * 实例」（§4.1）无歧义。多实例且无新实例＝无法对应到发起窗口，返回 "unknown"：ACK 记未确认
+   * （ready:false），绝不拿任意存活实例代答。返回 true／false／"unknown"。 */
+  function openReadyState(before) {
+    let target = null;
+    for (const v of openViews) { if (!before.has(v)) target = v; }
+    if (!target) {
+      if (openViews.size !== 1) return "unknown";
+      for (const v of openViews) target = v;
+    }
+    return readyViews.has(target);
   }
   /* 请求形状校验：v===1、requestId 与文件名逐字相等、viewId 恒 community、createdAt／ttlMs 为数且 ttl 不超过上限。 */
   function openRequestValid(body, requestId) {
@@ -1983,43 +2006,54 @@ function createCommunityMount(ctx, deps) {
     }
   }
   /* 扫描并消费：只认请求文件族；不合规或过期的请求不派发、不回执（主进程按 timeout 收尾）并删除文件；
-   * 合规请求调用入口注入的 openView，成功／失败都回 ACK（失败带宿主错误码或 open_failed），然后删除请求文件。 */
+   * 合规请求调用入口注入的 openView，成功／失败都回 ACK（失败带宿主错误码或 open_failed），然后删除请求文件。
+   * FIX-013：扫描在途到达的触发不再被单飞丢弃——合并进 scanDirty，本批结束后有界补扫（至多
+   * OPEN_SCAN_EXTRA_MAX 轮，补扫期间再来的事件继续合并进同一标记＝持续写入不忙等）；停用后或超出轮数
+   * 上限即停，文件留给既有兜底（空闲事件／轮询拍／激活首扫）最终消费或过期。 */
   async function scanOpenRequests() {
-    if (scanning || !d.runtimeDir) return;
+    if (scanning || !d.runtimeDir) {
+      if (scanning) scanDirty = true;   // FIX-013：在途不丢触发——本批结束后补扫
+      return;
+    }
     scanning = true;
     try {
-      const names = fs.readdirSync(d.runtimeDir).filter((n) => OPEN_REQ_FILE_RE.test(n)).sort();
-      for (const name of names) {
-        const requestId = OPEN_REQ_FILE_RE.exec(name)[2];
-        if (handled.indexOf(requestId) >= 0) continue;
-        const file = path.join(d.runtimeDir, name);
-        let body = null;
-        try { body = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")); } catch { body = null; }
-        const fresh = openRequestValid(body, requestId) && (Date.now() - body.createdAt) <= body.ttlMs;
-        remember(requestId);
-        try { fs.unlinkSync(file); } catch { /* ignore */ }
-        if (!fresh) continue;
-        let ok = false;
-        let error = "open_failed";
-        if (!active || typeof d.openView !== "function") {
-          error = "disposed";
-        } else {
-          try {
-            await d.openView();          // views.open("community", "app")——字面在 extension-main.cjs
-            ok = true;
-          } catch (e) {
-            const code = e && e.code;
-            error = OPEN_ERROR_CODES.indexOf(code) >= 0 ? code : "open_failed";
+      for (let extra = 0; ; extra += 1) {
+        scanDirty = false;
+        const names = fs.readdirSync(d.runtimeDir).filter((n) => OPEN_REQ_FILE_RE.test(n)).sort();
+        for (const name of names) {
+          const requestId = OPEN_REQ_FILE_RE.exec(name)[2];
+          if (handled.indexOf(requestId) >= 0) continue;
+          const file = path.join(d.runtimeDir, name);
+          let body = null;
+          try { body = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")); } catch { body = null; }
+          const fresh = openRequestValid(body, requestId) && (Date.now() - body.createdAt) <= body.ttlMs;
+          remember(requestId);
+          try { fs.unlinkSync(file); } catch { /* ignore */ }
+          if (!fresh) continue;
+          let ok = false;
+          let error = "open_failed";
+          const beforeOpen = new Set(openViews);   // FIX-011：open 前快照——期间新登记的实例即本次打开目标
+          if (!active || typeof d.openView !== "function") {
+            error = "disposed";
+          } else {
+            try {
+              await d.openView();          // views.open("community", "app")——字面在 extension-main.cjs
+              ok = true;
+            } catch (e) {
+              const code = e && e.code;
+              error = OPEN_ERROR_CODES.indexOf(code) >= 0 ? code : "open_failed";
+            }
           }
+          /* T073（契约 §2/§8 增补）：打开成功且请求带合法 issue 定位 → 目标并入保留投影并唤醒已订阅的活页面
+           * （notify 只发 uri，页面自行重读）；无 issue／非法值一律清空目标——普通打开不得复活上一次的定位。
+           * 新页面 mount 时的初值读兜底「notify 先于页面就绪」的竞态。notify 循环吞错（旧实例可能无 notify）。 */
+          deepLink = ok && body && validIssue(body.issue) ? { v: 1, issue: body.issue, requestId, ts: Date.now() } : null;
+          if (ok) {
+            for (const view of openViews) { try { view.notify(STATE_URI); } catch { /* ignore */ } }
+          }
+          writeOpenAck(requestId, ok, ok && openReadyState(beforeOpen) === true, ok ? undefined : error);
         }
-        /* T073（契约 §2/§8 增补）：打开成功且请求带合法 issue 定位 → 目标并入保留投影并唤醒已订阅的活页面
-         * （notify 只发 uri，页面自行重读）；无 issue／非法值一律清空目标——普通打开不得复活上一次的定位。
-         * 新页面 mount 时的初值读兜底「notify 先于页面就绪」的竞态。notify 循环吞错（旧实例可能无 notify）。 */
-        deepLink = ok && body && validIssue(body.issue) ? { v: 1, issue: body.issue, requestId, ts: Date.now() } : null;
-        if (ok) {
-          for (const view of openViews) { try { view.notify(STATE_URI); } catch { /* ignore */ } }
-        }
-        writeOpenAck(requestId, ok, ok && anyReady(), ok ? undefined : error);
+        if (!scanDirty || !active || extra >= OPEN_SCAN_EXTRA_MAX) break;   // FIX-013：补扫有界，不忙等
       }
     } catch { /* ignore */ } finally {
       scanning = false;

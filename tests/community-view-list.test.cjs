@@ -520,12 +520,12 @@ test('C21 读：community_preferences 的 leftCollapsed 初始化 data-zc-left�
   assert.equal(failed.doc.getElementById('zc-app').getAttribute('data-zc-left'), null, '读失败保持展开，页面照常');
 });
 
-test('C21 写：收起／展开去抖 300ms 后 CAS 写回（expectedRevision＋sidebarVisible 原样＋leftCollapsed 新值）；成功校准 revision', async () => {
+test('C21 写：收起／展开去抖 300ms 后 CAS 写回（FIX-004：patch 形态只发 leftCollapsed，不再搭 sidebarVisible）；成功校准 revision', async () => {
   const view = await H.boot({
     community_list: LIST_OK,
     community_ready: { ok: true },
     community_preferences: { ok: true, preferences: { sidebarVisible: false, revision: 11, leftCollapsed: false } },
-    community_settings: (input) => ({ ok: true, revision: input.expectedRevision + 1, sidebarVisible: input.sidebarVisible, leftCollapsed: input.leftCollapsed }),
+    community_settings: (input) => ({ ok: true, revision: input.expectedRevision + 1, sidebarVisible: false, leftCollapsed: input.patch.leftCollapsed }),
   });
   await flush();
   const before = callsOf(view, 'community_settings').length;
@@ -538,15 +538,15 @@ test('C21 写：收起／展开去抖 300ms 后 CAS 写回（expectedRevision＋
   await flush();
   const writes = callsOf(view, 'community_settings').slice(before);
   assert.equal(writes.length, 1, '300ms 去抖后恰一笔 CAS 写');
-  assert.deepEqual(writes[0].input, { expectedRevision: 11, sidebarVisible: false, leftCollapsed: true, confirmed: true }, '载荷逐字段');
+  assert.deepEqual(writes[0].input, { expectedRevision: 11, confirmed: true, patch: { leftCollapsed: true } }, '载荷逐字段（收起独立持久化：不带 sidebarVisible）');
   view.click('#zc-pane-collapse');
   view.advance(300);
   await flush();
   const writes2 = callsOf(view, 'community_settings').slice(before + 1);
-  assert.deepEqual(writes2[0].input, { expectedRevision: 12, sidebarVisible: false, leftCollapsed: false, confirmed: true }, '成功回包校准 revision（下一笔写用新基准）');
+  assert.deepEqual(writes2[0].input, { expectedRevision: 12, confirmed: true, patch: { leftCollapsed: false } }, '成功回包校准 revision（下一笔写用新基准）');
 });
 
-test('C21 静默：冲突与失败不回写内存折叠态、不 toast；冲突回包校准 revision；去抖窗内连点只发末值一笔', async () => {
+test('C21 静默：失败不回写内存折叠态、不 toast；冲突以服务端 current 全字段校准后按最新快照重放一次（FIX-004）；去抖窗内连点只发末值一笔', async () => {
   const view = await H.boot({
     community_list: LIST_OK,
     community_ready: { ok: true },
@@ -561,9 +561,13 @@ test('C21 静默：冲突与失败不回写内存折叠态、不 toast；冲突�
   view.advance(300);
   await flush();
   const writes = callsOf(view, 'community_settings');
-  assert.equal(writes.length, 1, '连点合并为一笔（末值）');
-  assert.equal(writes[0].input.leftCollapsed, true, '写出去的是末值');
-  assert.equal(view.doc.getElementById('zc-app').getAttribute('data-zc-left'), 'collapsed', '冲突不回写内存态');
+  assert.equal(writes.length, 2, '去抖窗内连点合并为一笔（末值）＋冲突重放一笔（FIX-004：重放仍有效的意图至多一次）');
+  assert.equal(writes[0].input.patch.leftCollapsed, true, '写出去的是末值（patch 形态）');
+  assert.deepEqual(writes[1].input, { expectedRevision: 9, confirmed: true, patch: { leftCollapsed: true } }, '重放以 current 校准后的最新 revision 9 为基准');
+  /* FIX-002 行为变更：冲突 current 携带服务端 leftCollapsed:false 时全字段校准（旧口径只校准
+   * revision、本地折叠态原地保留），本地乐观折叠随服务端事实回正——与导航冲突的 reconcile 同一口径。
+   * FIX-004：校准后重放仍以服务端事实为准（桩恒冲突），终态不写回旧乐观值。 */
+  assert.equal(view.doc.getElementById('zc-app').getAttribute('data-zc-left'), null, '冲突 current 全字段校准：折叠随服务端事实回正');
   assert.equal(view.el('zc-toast').hidden, true, '静默零 toast');
   view.click('#zc-pane-collapse');
   view.advance(300);

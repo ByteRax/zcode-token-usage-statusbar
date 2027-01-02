@@ -18,12 +18,14 @@
        ＋本地过滤层，互斥性由 classify 保证：每条目恰落 open|closed|merged 之一，不可判定
        （unknown）三者都不落，只在全部/话题/PR 出现。
        取数：本模块持有唯一取数入口 zcFiltersLoad（90-boot 的 zcRetry 转发到这里）——沿用骨架
-       ZC_STATE.generation 代次法，reload 自增代次发新请求，迟到旧回包按代次丢弃；cancelled 码
-       （代次过期或实例关闭）静默忽略，不翻错误态。读链错误词汇在 40-api 的 ZC_API_ERROR_CODES
-       独立成表；文案按回包 kind（offline/limited/permission/server/not_found/bad_json/client）
-       映射，不按 error 码逐个区分。reload(opts) 接受可选 {refresh:true}（前台同步／手动同步的
-       共享强制刷新，索引走 force 逐页条件请求）并返回结果 Promise，结算形状保持现状
-       （{ok,code,kind,unchanged,degraded,source,retryAtMs}；迟到代次不结算）——90-boot 的首屏
+       ZC_STATE.generation 代次法，reload 自增代次发新请求，迟到旧回包按代次丢弃不落地；
+       cancelled 码（代次过期或实例关闭）静默忽略，不翻错误态。读链错误词汇在 40-api 的
+       ZC_API_ERROR_CODES 独立成表；文案按回包 kind（offline/limited/permission/server/
+       not_found/bad_json/client）映射，不按 error 码逐个区分。reload(opts) 接受可选
+       {refresh:true}（前台同步／手动同步的共享强制刷新，索引走 force 逐页条件请求）并返回
+       结果 Promise，结算形状保持现状（{ok,code,kind,unchanged,degraded,source,retryAtMs}；
+       迟到代次按取消结算 {ok:false,code:"cancelled"}，不写态不渲染——FIX-006：Promise 必然
+       有限结算，消费方靠既有 cancelled 守卫静默）——90-boot 的首屏
        「缓存后静默刷新」（res.ok===true && res.source==="cache"）、52-chrome 与 68-fg-sync 的
        结算消费都靠它。每次 reload 恰一次 community_index load page 1 调用（多页时再加
        第 2..pageCount 页，不带 force）。
@@ -595,7 +597,8 @@
     }
     /* ---------- 余页并发抓取（≤2 在途）：按页序拼进首页条目之后 ----------
        第 2..pageCount 页不带 force；任一页失败（含 cancelled／网络拒绝）即整体失败，结算时
-       已收到的页不落地；代次过期只停发不结算（迟到的旧代次由调用方按代次丢弃）。 */
+       已收到的页不落地；代次过期停发余页并把整体按取消结算（FIX-006：外层 Promise 收敛为
+       {ok:false,code:"cancelled"}，不落数据不写态，不留下永不结算的外层）。 */
     function zcFiltersFetchRest(firstData, pageCount, gen) {
       var firstItems = Array.isArray(firstData.items) ? firstData.items : [];
       if (pageCount <= 1) return Promise.resolve({ ok: true, all: firstItems.slice() });
@@ -625,7 +628,7 @@
               }
               pending.then(function (res) {
                 inFlight -= 1;
-                if (gen !== ZC_STATE.generation) { stopped = true; return; }   /* 代次过期：停发不结算 */
+                if (gen !== ZC_STATE.generation) { finish(false, { code: "cancelled" }); return; }   /* 代次过期：停发余页＋按取消结算外层 */
                 if (!res || res.ok !== true) { finish(false, res); return; }
                 var data = res.data && typeof res.data === "object" ? res.data : {};
                 pages[page] = Array.isArray(data.items) ? data.items : [];
@@ -642,7 +645,7 @@
                 launch();
               }, function () {
                 inFlight -= 1;
-                if (gen !== ZC_STATE.generation) { stopped = true; return; }
+                if (gen !== ZC_STATE.generation) { finish(false, { code: "cancelled" }); return; }   /* 代次过期：同取消口径结算 */
                 finish(false, null);
               });
             })(next);
@@ -651,6 +654,21 @@
         };
         launch();
       });
+    }
+    /* ---------- 取消结算（FIX-006 统一契约）----------
+       换代（ZC_STATE.generation 变了）／卸载／早退路径下，每个在途 Promise 都有限结算一次：
+       取消按统一形状 { ok:false, code:"cancelled", … } resolve（与 40-api abortAll 的 cancelled
+       码同形，probes.cjs sync 模式的 x?.code==='cancelled' 判定兼容）。取消不写 ZC.state、
+       不通知订阅者（旧代不渲染、不提示网络失败，取代它的新一代取数自有结算）；消费方既有
+       cancelled 守卫静默续链（52-chrome zcChromeSyncSettle、68-fg-sync zcFgSettle、90-boot arm）。
+       resolve 天然幂等：多重守卫即便都触发也只结算一次。
+       zcFiltersSync 的两处换代守卫（FIX-008）把该形状按字段内联写出、不走本 helper：公开入口
+       必须自包含——probes.cjs sync 把 zcFiltersSync 单体截取进隔离沙箱运行，helper 不随行，
+       入口内调用它即 ReferenceError 崩探针（exit 1）。其余 6 处守卫照常共用本 helper。 */
+    function zcFiltersCancelled(forSync) {
+      var out = { ok: false, code: "cancelled", kind: "", unchanged: false, degraded: null, source: null, retryAtMs: null };
+      if (forSync === true) { out.changed = 0; out.reloaded = false; out.retryAt = null; }
+      return out;
     }
     /* ---------- 结算：成功落数据（all／items／meta／labels／counts）与失败翻错误态 ---------- */
     function zcFiltersSettleFailure(res, resolve) {
@@ -719,8 +737,9 @@
     /* ---------- 唯一取数入口：代次法丢弃迟到回包，cancelled 静默 ----------
        opts 可选 { refresh: true }——手动同步／前台同步的共享刷新走索引 force（扩展侧逐页
        条件请求 If-None-Match）。返回值：结果 Promise（既有调用方零改动——忽略即可），收口为
-       { ok, code, kind, unchanged, degraded, source, retryAtMs }；迟到的旧代次回包不结算
-       （调用方静默）。状态与通知次序与旧服务端分页版本一致。
+       { ok, code, kind, unchanged, degraded, source, retryAtMs }；迟到的旧代次回包按取消结算
+       （FIX-006：resolve {ok:false,code:"cancelled"}，不写态不渲染——调用方按既有 cancelled
+       守卫静默）。状态与通知次序与旧服务端分页版本一致。
        每次取数恰一次 community_index load page 1 调用；回包 pageCount > 1 时补取第 2..N 页
        （在途 ≤2、不带 force）拼成全量。 */
     function zcFiltersLoad(opts) {
@@ -744,13 +763,13 @@
       }
       return new Promise(function (resolve) {
         pending.then(function (res) {
-          if (gen !== ZC_STATE.generation) return;   /* 迟到的旧代次回包：丢弃（不结算） */
+          if (gen !== ZC_STATE.generation) { resolve(zcFiltersCancelled(false)); return; }   /* 迟到的旧代次回包：按取消结算（不写态不渲染） */
           if (res && res.ok) {
             var data = res.data && typeof res.data === "object" ? res.data : {};
             var pageCount = zcFiltersIntOf(data.pageCount);
             if (pageCount === null || pageCount < 1) pageCount = 1;
             zcFiltersFetchRest(data, pageCount, gen).then(function (part) {
-              if (gen !== ZC_STATE.generation) return;   /* 迟到的旧代次回包：丢弃（不结算） */
+              if (gen !== ZC_STATE.generation) { resolve(zcFiltersCancelled(false)); return; }   /* 迟到的旧代次回包：按取消结算（reloaded 内层同此收敛，外层不连带挂起） */
               if (part.ok) {
                 zcFiltersSettleLoad(data, part.all, resolve);
               } else {
@@ -763,7 +782,7 @@
             zcFiltersNotify();
           }
         }, function () {
-          if (gen !== ZC_STATE.generation) return;
+          if (gen !== ZC_STATE.generation) { resolve(zcFiltersCancelled(false)); return; }   /* 迟到的旧代次拒绝：同取消口径结算 */
           zcFiltersSettleFailure(null, resolve);
           zcFiltersNotify();
         });
@@ -833,7 +852,7 @@
       }
       return new Promise(function (resolve) {
         pending.then(function (res) {
-          if (gen !== ZC_STATE.generation) return;   /* 迟到的旧代次回包：丢弃（不结算） */
+          if (gen !== ZC_STATE.generation) { resolve({ ok: false, code: "cancelled", kind: "", unchanged: false, degraded: null, source: null, retryAtMs: null, changed: 0, reloaded: false, retryAt: null }); return; }   /* 迟到的旧代次回包：按取消结算（不写态不渲染，不计账；链由消费方照续）。形状内联＝zcFiltersCancelled(true) 逐字段一致：公开入口自包含（探针单体截取本函数，见取消结算段注） */
           if (!res || res.ok !== true) {
             var code = res && typeof res.code === "string" ? res.code : "network";
             var kind = res && res.data && typeof res.data.kind === "string" ? res.data.kind : "";
@@ -902,7 +921,7 @@
             retryAtMs: null, retryAt: null
           });
         }, function () {
-          if (gen !== ZC_STATE.generation) return;
+          if (gen !== ZC_STATE.generation) { resolve({ ok: false, code: "cancelled", kind: "", unchanged: false, degraded: null, source: null, retryAtMs: null, changed: 0, reloaded: false, retryAt: null }); return; }   /* 迟到的旧代次拒绝：同取消口径结算（形状内联＝zcFiltersCancelled(true)：公开入口自包含） */
           resolve({ ok: false, code: "network", kind: "offline", unchanged: false, changed: 0, reloaded: false, degraded: null, source: null, retryAtMs: null, retryAt: null });
         });
       });
