@@ -9,14 +9,16 @@ const positionSource = getNamedSlice('positionSubPop');
  * 入口断连即关（无法确认归属）。 */
 function position({ entryLeft = 800, entryWidth = 80, entryTop = 600, entryH = 20,
   panelWidth = 820, panelHeight = 500, viewportWidth = 1200, viewportHeight = 800,
-  barLeft = 400, barTop = 600, entry = 'live', theme = 'default' } = {}) {
+  barLeft = 400, barTop = 600, entry = 'live', theme = 'default', barZero = false, main, moreButton, gear } = {}) {
   const style = {};
+  const zeroRect = { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
   const rects = {
     entry: { left: entryLeft, width: entryWidth, top: entryTop, height: entryH },
-    bar: { left: barLeft, width: 100, top: barTop, height: 20 },
+    bar: barZero ? zeroRect : { left: barLeft, width: 100, top: barTop, height: 20 },
   };
   const entryEl = entry === 'live' ? { isConnected: true, getBoundingClientRect: () => rects.entry }
     : entry === 'gone' ? { isConnected: false, getBoundingClientRect: () => rects.entry }
+    : entry === 'zeroRect' ? { isConnected: true, getBoundingClientRect: () => zeroRect }   // 折叠格：连着但 display:none
     : null;
   const context = {
     window: { innerWidth: viewportWidth, innerHeight: viewportHeight },
@@ -27,6 +29,9 @@ function position({ entryLeft = 800, entryWidth = 80, entryTop = 600, entryH = 2
     bar: { getBoundingClientRect: () => rects.bar },
     state: { theme },
   };
+  if (main) context.main = main;
+  if (moreButton) context.moreButton = moreButton;
+  if (gear) context.gear = gear;
   vm.runInNewContext(positionSource + '\npositionSubPop();', context);
   return { style, context };
 }
@@ -55,6 +60,20 @@ test('zero-rect entry falls back to the bar anchor; a detached entry closes the 
   assert.equal(fb.style.top, '88px');
   const g = position({ entry: 'gone' });
   assert.equal(g.context.closed, 'entry-gone');
+});
+
+/* v927（2026-01-02 用户实报）：行并入形态下 .zusage-root／.zu-main 皆 display:contents，bar 自身零矩形；
+ * 「查看 N 个子会话」程序化点击被折叠链收进「···」的 .zu-sub 格时入口与条锚双零，旧实现左右都钳到 12、
+ * 钉在屏幕左上角。回退锚改量条面目视范围＝可见格与 ···／⚙ 的并集（折叠格不进并集）。 */
+test('v927: zero-rect entry and zero-rect bar (row-merge form) anchor on the union of visible cells/···/⚙', () => {
+  const rect = (l, t, w, h) => ({ getBoundingClientRect: () => ({ left: l, top: t, width: w, height: h, right: l + w, bottom: t + h }) });
+  const hidden = rect(0, 0, 0, 0);   // 折叠格 display:none
+  const asked = [];
+  const main = { querySelectorAll: (sel) => { asked.push(sel); return [hidden, rect(300, 600, 100, 32), rect(420, 600, 80, 32)]; } };
+  const { style } = position({ entry: 'zeroRect', barZero: true, panelWidth: 680, main, moreButton: rect(520, 600, 32, 32), gear: hidden });
+  assert.equal(style.left, '86px');   // 并集 300→552 中心 426 − 340 = 86（旧实现 12）
+  assert.equal(style.top, '88px');    // 并集顶 600 − 500 − 12（旧实现 12）
+  assert.deepEqual(asked, [':scope > .it']);   // 并集取条面直属格（折叠格 rect 全零不进并集）
 });
 
 /* v217：buildSubPop 签名幂等——同数据重复推送不重建（保持滚动/焦点/选择），数据真变才重建 */

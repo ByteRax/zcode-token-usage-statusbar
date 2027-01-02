@@ -249,6 +249,28 @@
           ttEsc(L("查看会话累计", "View session total")) + " ›</button>" : "") +
         "</div>";
     }
+    /* v927 条锚矩形（positionSubPop 的回退锚）：独立形态直接量 bar。行并入形态（v781 起 .zusage-root／
+     * .zu-main 皆 display:contents）bar 自身零矩形——回退锚量到全零时浮层被左右钳到 (12,12)、钉在屏幕
+     * 左上角（2027-01-02 用户实报：「查看 N 个子会话」程序化点击被折叠的 .zu-sub 格，入口与条锚双零）。
+     * 改量条面目视范围＝可见格与 ···／⚙ 的并集（对应独立形态的条盒，居中口径不变）；并集为空（条整体
+     * 隐藏）原样返回零矩形——此时 hideBar 已收面板。 */
+    function subPopBarRect() {
+      var r = bar.getBoundingClientRect();
+      if (r.width || r.height) return r;
+      var l = Infinity, t = Infinity, right = -Infinity, bottom = -Infinity;
+      var take = function (el) {
+        if (!el) return;
+        var c = el.getBoundingClientRect();
+        if (!c.width && !c.height) return;   // 折叠格 display:none 等不可见项不进并集
+        l = Math.min(l, c.left); t = Math.min(t, c.top); right = Math.max(right, c.right); bottom = Math.max(bottom, c.bottom);
+      };
+      var cells = (typeof main !== "undefined" && main && main.querySelectorAll) ? main.querySelectorAll(":scope > .it") : [];
+      for (var i = 0; i < cells.length; i++) take(cells[i]);
+      take(typeof moreButton !== "undefined" ? moreButton : null);
+      take(typeof gear !== "undefined" ? gear : null);
+      if (l === Infinity) return r;
+      return { left: l, top: t, right: right, bottom: bottom, width: right - l, height: bottom - t };
+    }
     function positionSubPop() {
       if (!subPopOpen()) return;
       if (subPopEntry && !subPopEntry.isConnected) { subPopClose(false, "entry-gone"); return; }
@@ -260,8 +282,8 @@
         subPanel.__zuModelFitWidth = window.innerWidth;
       }
       var width = subPanel.offsetWidth, height = subPanel.offsetHeight;
-      var ir = subPopEntry ? subPopEntry.getBoundingClientRect() : bar.getBoundingClientRect();
-      if (!ir.width && !ir.height) ir = bar.getBoundingClientRect();   // 隐藏条内入口 rect 全零，回退条锚
+      var ir = subPopEntry ? subPopEntry.getBoundingClientRect() : null;
+      if (!ir || (!ir.width && !ir.height)) ir = subPopBarRect();   // 隐藏条内入口 rect 全零，回退条锚
       var left = ir.left + ir.width / 2 - width / 2;
       left = Math.max(12, Math.min(left, window.innerWidth - width - 12));
       var top = ir.top - height - 12;   // 优先入口上方，12px 安全缝

@@ -69729,7 +69729,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v926";   // v925 old → v926 new（Theme Engine 2.1 R2 稳定性专项：主题会话文档隐藏后 Core 零自主唤醒——隐藏边沿原子暂停＋换代令牌，撤销 AI TTL／env 去抖／槽位重试／交接超时／统计去抖定时器，隐藏期 aiUpdate／事件／联动／策略只进缓存不投装饰帧，恢复按到期时间一次回中性、在途企鹅交接隐藏即中止；资源监控主题行隐藏即停心跳；status() 新增 wakes 与 paused 诊断；三包隐藏期硬停随主题包升级；状态条布局与交互不变。v925 由 PR 1137 卡顿自适应节流占用）
+    var VERSION = "v927";   // v926 old → v927 new（子代理统一浮层不再钉到屏幕左上角：状态条行并入形态下条自身零矩形，「查看 N 个子会话」经被折叠的子代理格打开时回退锚量到全零、被钳到 (12,12)；回退改量条面目视范围（可见格与 ···／⚙ 并集），入口可见时的定位与交互不变）
+    
     
     
     
@@ -88712,6 +88713,28 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
           ttEsc(L("查看会话累计", "View session total")) + " ›</button>" : "") +
         "</div>";
     }
+    
+
+
+
+
+    function subPopBarRect() {
+      var r = bar.getBoundingClientRect();
+      if (r.width || r.height) return r;
+      var l = Infinity, t = Infinity, right = -Infinity, bottom = -Infinity;
+      var take = function (el) {
+        if (!el) return;
+        var c = el.getBoundingClientRect();
+        if (!c.width && !c.height) return;   
+        l = Math.min(l, c.left); t = Math.min(t, c.top); right = Math.max(right, c.right); bottom = Math.max(bottom, c.bottom);
+      };
+      var cells = (typeof main !== "undefined" && main && main.querySelectorAll) ? main.querySelectorAll(":scope > .it") : [];
+      for (var i = 0; i < cells.length; i++) take(cells[i]);
+      take(typeof moreButton !== "undefined" ? moreButton : null);
+      take(typeof gear !== "undefined" ? gear : null);
+      if (l === Infinity) return r;
+      return { left: l, top: t, right: right, bottom: bottom, width: right - l, height: bottom - t };
+    }
     function positionSubPop() {
       if (!subPopOpen()) return;
       if (subPopEntry && !subPopEntry.isConnected) { subPopClose(false, "entry-gone"); return; }
@@ -88723,8 +88746,8 @@ if (!mobileMode && typeof zuAhSettingsEntrypoints !== "undefined") zuAhSettingsE
         subPanel.__zuModelFitWidth = window.innerWidth;
       }
       var width = subPanel.offsetWidth, height = subPanel.offsetHeight;
-      var ir = subPopEntry ? subPopEntry.getBoundingClientRect() : bar.getBoundingClientRect();
-      if (!ir.width && !ir.height) ir = bar.getBoundingClientRect();   
+      var ir = subPopEntry ? subPopEntry.getBoundingClientRect() : null;
+      if (!ir || (!ir.width && !ir.height)) ir = subPopBarRect();   
       var left = ir.left + ir.width / 2 - width / 2;
       left = Math.max(12, Math.min(left, window.innerWidth - width - 12));
       var top = ir.top - height - 12;   
