@@ -387,6 +387,7 @@ function createCommunityAuth(options) {
     });
     if (token === null) return null;
     if (myEpoch !== sessionEpoch) return null;   // await 续体前纪元已变（同一轮内换号／退出）：回调内的对账不够，这里再对一次——同样不缓存不透出
+    if (tokenRejected) return null;              // 在途期间同账号令牌已被服务端 401 拒绝（clearToken 置闸）：已拒令牌不写回缓存
     ghToken = token;
     logLine("token_ok");
     return ghToken;

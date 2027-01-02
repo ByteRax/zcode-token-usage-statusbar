@@ -176,6 +176,41 @@ test("FIX-015 ②-bis 令牌回包已过回调对账、await 续体前同轮退�
   assert.equal(await auth.readToken(), TOKEN_B, "缓存里只有重连后拉到的令牌");
 });
 
+/* ---------- ②-ter 并发在途的令牌回包遇 401 拒绝闸：续体不写回已拒令牌 ---------- */
+
+test("FIX-015 ②-ter 两笔在途 readToken，其一被 401 拒绝置闸后，另一笔续体不得把已拒令牌写回缓存", async () => {
+  const fake = makeDeferredGh();
+  const auth = makeAuth(fake);
+
+  const connectA = auth.connect({ confirmed: true });
+  fake.calls[0].settle({ stdout: ALICE_BODY });
+  await connectA;
+
+  // 两笔读令牌同时在途（缓存尚未写入，各自拉 gh）
+  const first = auth.readToken();   // call #2
+  const second = auth.readToken();  // call #3
+  assert.equal(fake.calls.length, 3, "两笔在途各拉一次 gh");
+  fake.calls[1].settle({ stdout: TOKEN_A + "\n" });
+  assert.equal(await first, TOKEN_A, "第一笔正常返回并缓存");
+
+  // 服务端对第一笔的令牌回 401：读链经 onTokenRejected 调 clearToken 置闸；此时第二笔仍在途
+  auth.clearToken();
+  assert.equal(await auth.readToken(), null, "置闸后新调用回匿名");
+
+  // 第二笔迟到回包：不得把已被拒绝的令牌写回缓存、不得返回
+  fake.calls[2].settle({ stdout: TOKEN_A + "\n" });
+  assert.equal(await second, null, "已拒令牌不返回进请求头");
+
+  // 重连解除闸后：缓存不得残留已拒令牌，必须重新拉 gh
+  const reconnect = auth.connect({ confirmed: true });
+  fake.calls[3].settle({ stdout: ALICE_BODY });
+  await reconnect;
+  const readAgain = auth.readToken();
+  assert.equal(fake.calls.length, 5, "重连后重新拉 gh（续体未把已拒令牌写进缓存）");
+  fake.calls[4].settle({ stdout: TOKEN_B + "\n" });
+  assert.equal(await readAgain, TOKEN_B);
+});
+
 /* ---------- ③ A 的 autoConnect 迟到探测不覆盖显式连接 ---------- */
 
 test("FIX-015 ③ A 的 autoConnect 迟到探测：显式连接 B 后结算不得把会话翻回 A", async () => {
