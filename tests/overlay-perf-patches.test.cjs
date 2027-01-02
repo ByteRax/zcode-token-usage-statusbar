@@ -214,7 +214,7 @@ function makeEnv(opts = {}) {
   new vm.Script('(function(){var t=Function.prototype.toString;Function.prototype.toString=function(){try{if(this&&this.__zuNativeName)return"function "+this.__zuNativeName+"() { [native code] }";}catch(e){}return t.call(this);};})();', { filename: 'test-native-stub.js' }).runInContext(sandbox);
   const src = '(function () {\n' + readOverlayPart('05-perf-patch-registry.js') + '\n' + readOverlayPart('05-perf-patches.js')
     + (opts.bootParts ? opts.bootParts.map((p) => '\n' + readOverlayPart(p)).join('') : '')
-    + (opts.bootParts ? '\nwindow.__zuBootTest = { syncModules: zuRcSyncModules, tick: zuRcTick, takeStoreDirty: zuPatchTakeStoreDirty, scanGet: function () { return zuRcBootScan; }, scanPending: function () { return zuRcBootScanPending; }, conflictAtSet: function (v) { zuRcBootConflictAt = v; }, genSigGet: function () { return zuRcBootGenSig; } };' : '')
+    + (opts.bootParts ? '\nwindow.__zuBootTest = { syncModules: zuRcSyncModules, tick: zuRcTick, takeStoreDirty: zuPatchTakeStoreDirty, scanGet: function () { return zuRcBootScan; }, scanPending: function () { return zuRcBootScanPending; }, conflictAtSet: function (v) { zuRcBootConflictAt = v; }, genSigGet: function () { return zuRcBootGenSig; }, floor: function () { return zuPatchAdaptiveFloor(); } };' : '')
     /* opts.hooks：按需暴露闭包内的状态写入与 hint 判定（夹具里摆出产品当下到不了的组合态，例如 mask 同时 selfDisabled 与无遮罩） */
     + (opts.hooks ? '\nwindow.__zuPatchTestHooks = { statusState: zuPatchStatusState, statusHint: zuPatchStatusHint };' : '')
     + '\n})();';
@@ -2699,4 +2699,197 @@ test('probe 零副作用：目标引用/documentElement 属性/监听/observer/�
   assert.equal(snap(), before, '探测前后逐字段全等（属性/监听/observer/定时器/配置/状态表）');
   // store.subscribe 等目标引用逐一相等（=== 级断言）
   assert.deepEqual(refs().map((r, i) => r === beforeRefs[i]), [true, true, true, true, true], '五个目标引用逐一相等');
+});
+
+test('adaptive 状态随帧样本新鲜度自愈：样本过期时装的层在帧恢复后自己对账回 applied，窗口转后台后回落到 deferred；稳定时不重跑同步', () => {
+  /* 2027-01-01 真机：显示器休眠期间装层（含热重载）时 adaptive 写下 deferred(frame-obs-unavailable)，醒来后帧照常
+     到达，状态行却一直停在「等待依赖」直到下一次配置变化或切会话——生效点在 throttle 包装里按通知现算，行为没断，
+     断的是状态行：同步拍只在配置签名变化 / store 换代时才重评。 */
+  const store = makeStore({ rows: [] });
+  const origSub = store.subscribe;
+  const env = makeEnv({ store, pane: makePane(store), bootParts: ['05-resmon-zz-boot.js'] });
+  env.cfg.thresholds = { warnMs: 50, badMs: 100 };   // 门面签名读取 thresholds
+  const boot = env.sb.window.__zuBootTest;
+  env.cfg.patches.throttle = true;
+  env.cfg.patches.adaptive = true;
+  env.sample = { sampledAt: Date.now() - 31000, values: { p95: 40 } };   // 帧样本过期（显示器休眠期装层）
+  boot.syncModules();
+  assert.equal(statusOf(env, 'throttle').appliedState, 'applied');
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'deferred');
+  assert.equal(statusOf(env, 'adaptive').reason, 'frame-obs-unavailable');
+  // 帧恢复、样本重新新鲜：不改配置、不切会话，只走帧入口
+  env.sample = { sampledAt: Date.now(), values: { p95: 40 } };
+  boot.syncModules();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'applied', '帧恢复后自己回到 applied（修前停在 deferred）');
+  const wrapped = store.subscribe;
+  assert.notEqual(wrapped, origSub, 'throttle 确实被包了一层——后面「状态重评不换引用」的断言以此为基准');
+  // 稳定后不每拍重跑 zuPatchSync：每拍只做一次新鲜度核对，状态表与包装引用都不动
+  let reads = 0;
+  env.sb.zuRcStoreSample = () => { reads++; return env.sample; };
+  boot.tick();
+  assert.equal(reads, 1, '稳定后每拍只读一次帧样本（不重跑同步）');
+  const st0 = JSON.stringify(env.f.status());
+  boot.tick(); boot.syncModules();
+  assert.equal(JSON.stringify(env.f.status()), st0, '状态表不抖动');
+  assert.equal(store.subscribe, wrapped, 'throttle 包装引用不因状态重评而更换');
+  // 窗口转后台：样本过期 → 状态行回落（与包装里现算的下限一致）
+  env.sample = { sampledAt: Date.now() - 31000, values: { p95: 40 } };
+  boot.tick();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'deferred');
+  assert.equal(statusOf(env, 'adaptive').reason, 'frame-obs-unavailable');
+  assert.equal(store.subscribe, wrapped, '只是状态行回落，包装层不动');
+  // 再回前台 → applied
+  env.sample = { sampledAt: Date.now(), values: { p95: 40 } };
+  boot.tick();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'applied');
+  assert.equal(store.subscribe, wrapped);
+  // 关掉 adaptive 之后不再为它读帧样本
+  env.cfg.patches.adaptive = false;
+  boot.syncModules();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'off');
+  reads = 0;
+  boot.tick();
+  assert.equal(reads, 0, '未请求 adaptive 的拍不读帧样本');
+  assert.notEqual(store.subscribe, origSub);
+});
+
+test('adaptive 状态自愈的代价上限：稳定态 / 未验收 / 缺依赖三种情形下，对账拍都不重跑同步', () => {
+  /* 2027-01-02 变异批：把 zuPatchAdaptiveStatusStale 改成恒 true、去掉它的 null 短路、去掉 zuPatchSync 开头的
+     FRESH_SEEN 复位，上一条用例全绿——三者的后果都是对账拍每拍重跑一遍 zuPatchSync（纯开销，状态照旧正确）。
+     上一条数的是帧样本读取次数，恒 true 时不读样本、由同步里的那一读顶上，恰好也是 1，区分不出。
+     这里改数「同步开头的根属性核对」（每次 zuPatchSync 恰好一次）当同步计数器。 */
+  const countSync = (env) => {
+    const de = env.doc.documentElement;
+    const orig = de.getAttribute;
+    let n = 0;
+    de.getAttribute = function (name) { if (name === 'data-zu-patch-cv') n++; return orig.call(this, name); };
+    return { read: () => n, restore: () => { de.getAttribute = orig; } };
+  };
+  const fresh = () => ({ sampledAt: Date.now(), values: { p95: 40 } });
+  const staleSample = () => ({ sampledAt: Date.now() - 31000, values: { p95: 40 } });
+  const setup = () => {
+    const store = makeStore({ rows: [] });
+    const env = makeEnv({ store, pane: makePane(store), bootParts: ['05-resmon-zz-boot.js'] });
+    env.cfg.thresholds = { warnMs: 50, badMs: 100 };
+    env.cfg.patches.throttle = true;
+    env.cfg.patches.adaptive = true;
+    return env;
+  };
+  // 1) 稳定态：已生效且样本新鲜
+  let env = setup();
+  let boot = env.sb.window.__zuBootTest;
+  env.sample = fresh();
+  boot.syncModules();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'applied');
+  let c = countSync(env);
+  boot.tick(); boot.tick(); boot.tick();
+  assert.equal(c.read(), 0, '稳定态：连续三拍都不重跑同步');
+  c.restore();
+  // 2) 未验收：宿主没登记、没有旁路——adaptive 请求了却到不了 applied，复位后不得再逐拍为它核对
+  env = setup();
+  boot = env.sb.window.__zuBootTest;
+  env.sb.__zusagePluginState = { hostVersion: '0.0.0-gate-test' };
+  env.sb.__zuPatchDevBypass = false;
+  env.sample = fresh();
+  boot.syncModules();
+  assert.notEqual(statusOf(env, 'adaptive').appliedState, 'applied', '前置：未验收时不生效');
+  c = countSync(env);
+  boot.tick(); boot.tick();
+  assert.equal(c.read(), 0, '未验收：对账拍不重跑同步');
+  c.restore();
+  // 3) 缺依赖：throttle 关掉后 adaptive → deferred(needs-throttle)，样本随后过期也不得逐拍重跑
+  env = setup();
+  boot = env.sb.window.__zuBootTest;
+  env.sample = fresh();
+  boot.syncModules();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'applied');
+  env.cfg.patches.throttle = false;
+  boot.syncModules();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'deferred');
+  assert.equal(statusOf(env, 'adaptive').reason, 'needs-throttle');
+  // 依赖缺席优先于样本过期：throttle 没装且样本同时过期时，同步写下的原因仍是 needs-throttle（分支先后由此钉住）
+  env.sample = staleSample();
+  c = countSync(env);
+  env.cfg.thresholds = { warnMs: 60, badMs: 120 };   // 改一个签名项，逼一次同步
+  boot.syncModules();
+  assert.equal(c.read(), 1, '改签名项恰好触发一次同步——上面的原因断言不是靠「没同步」蒙对的');
+  assert.equal(statusOf(env, 'adaptive').reason, 'needs-throttle', 'throttle 缺席的原因不被帧观测原因盖掉');
+  boot.tick(); boot.tick();
+  assert.equal(c.read(), 1, '缺依赖：样本过期也不逐拍重跑同步');
+  c.restore();
+});
+
+test('adaptive 的新鲜度判定对坏样本 fail-closed：帧 P95 为 NaN、采样时间非数都按「帧观测不可用」处理，样本修好即回 applied', () => {
+  /* 2027-01-02 B 路审查：zuPatchFrameFresh 的两道闸（数值有限、采样时间为数）此前没有用例，去掉任一道都不会红。
+     采样时刻恰好压在 30 秒界上的那一格由下一条用例冻结时钟来钉。 */
+  const store = makeStore({ rows: [] });
+  const env = makeEnv({ store, pane: makePane(store), bootParts: ['05-resmon-zz-boot.js'] });
+  env.cfg.thresholds = { warnMs: 50, badMs: 100 };
+  env.cfg.patches.throttle = true;
+  env.cfg.patches.adaptive = true;
+  const boot = env.sb.window.__zuBootTest;
+  env.sample = { sampledAt: Date.now(), values: { p95: NaN } };
+  boot.syncModules();
+  assert.equal(statusOf(env, 'throttle').appliedState, 'applied');
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'deferred');
+  assert.equal(statusOf(env, 'adaptive').reason, 'frame-obs-unavailable', '帧 P95 为 NaN 不算新鲜');
+  env.sample = { sampledAt: String(Date.now()), values: { p95: 40 } };   // 数字字符串：能过 isFinite 的强转，只认 number 类型
+  boot.tick();
+  assert.equal(statusOf(env, 'adaptive').reason, 'frame-obs-unavailable', '采样时间不是 number 不算新鲜（不触发重评、不会被写成 applied）');
+  env.sample = { sampledAt: Date.now(), value: 40 };   // 单值形状
+  boot.tick();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'applied', '样本修好即回 applied');
+});
+
+test('帧样本过期界：恰好 30 秒仍算新鲜、多 1ms 即过期，下限随之起落（冻结时钟钉住）', () => {
+  /* 2027-01-02 第二轮 B 路：夹具把宿主 Date 原样注入沙箱，模块与用例共用同一个 Date.now——冻住它，30 秒界就能
+     确定性地钉在两侧各 1ms 上；过期界常量被改大或改小都会在这里红。 */
+  const store = makeStore({ rows: [] });
+  const env = makeEnv({ store, pane: makePane(store), bootParts: ['05-resmon-zz-boot.js'] });
+  env.cfg.thresholds = { warnMs: 50, badMs: 100 };
+  env.cfg.patches.throttle = true;
+  env.cfg.patches.adaptive = true;
+  const boot = env.sb.window.__zuBootTest;
+  const realNow = Date.now;
+  const T = realNow.call(Date);
+  try {
+    Date.now = () => T;
+    env.sample = { sampledAt: T - 30000, values: { p95: 200 } };
+    boot.syncModules();
+    assert.equal(statusOf(env, 'adaptive').appliedState, 'applied', '恰好 30 秒：仍新鲜（过期是严格大于）');
+    assert.equal(boot.floor(), 300, '下限与状态行同源：同一份新鲜样本');
+    env.sample = { sampledAt: T - 30001, values: { p95: 200 } };
+    boot.tick();
+    assert.equal(statusOf(env, 'adaptive').appliedState, 'deferred', '30 秒零 1ms：过期');
+    assert.equal(boot.floor(), 0, '过期样本不抬下限');
+    env.sample = { sampledAt: T - 29999, values: { p95: 200 } };
+    boot.tick();
+    assert.equal(statusOf(env, 'adaptive').appliedState, 'applied', '30 秒差 1ms：新鲜');
+  } finally { Date.now = realNow; }
+});
+
+test('生效下限与状态行同源：同一样本形状下两边取同一个数值、同一个过期界', () => {
+  /* 2027-01-02 第二轮 B 路：生效点 zuPatchAdaptiveFloor 与状态行共用 zuPatchFrameFresh 与同一段取值提取——
+     「两边分家」（下限只认 values.p95、用别的过期界）此前没有任何用例会红。每格都顺手改一个签名项逼一次同步：
+     状态行与下限都是对本格样本的现算结果，不继承上一格。 */
+  const store = makeStore({ rows: [] });
+  const env = makeEnv({ store, pane: makePane(store), bootParts: ['05-resmon-zz-boot.js'] });
+  env.cfg.thresholds = { warnMs: 50, badMs: 100 };
+  env.cfg.patches.throttle = true;
+  env.cfg.patches.adaptive = true;
+  const boot = env.sb.window.__zuBootTest;
+  let n = 0;
+  const probe = (sample) => {
+    env.sample = sample;
+    env.cfg.thresholds = { warnMs: 50 + (n++ % 2) * 10, badMs: 100 };
+    boot.syncModules();
+    return { st: statusOf(env, 'adaptive').appliedState, floor: boot.floor() };
+  };
+  const now = Date.now();
+  assert.deepEqual(probe({ sampledAt: now, values: { p95: 200 } }), { st: 'applied', floor: 300 }, 'P95 ≥150：已生效、下限 300');
+  assert.deepEqual(probe({ sampledAt: now, values: { p95: 90 } }), { st: 'applied', floor: 200 }, 'P95 80–150：已生效、下限 200');
+  assert.deepEqual(probe({ sampledAt: now, values: { p95: 40 } }), { st: 'applied', floor: 0 }, '健康 P95：已生效但不抬下限');
+  assert.deepEqual(probe({ sampledAt: now, value: 80, values: { p95: 200 } }), { st: 'applied', floor: 200 }, '单值与 values.p95 并存：两边都先取单值');
+  assert.deepEqual(probe({ sampledAt: now - 31000, values: { p95: 200 } }), { st: 'deferred', floor: 0 }, '过期样本：状态行与下限同时回落');
+  assert.deepEqual(probe({ sampledAt: now, values: { p95: NaN } }), { st: 'deferred', floor: 0 }, '坏样本：状态行与下限同时回落');
 });
