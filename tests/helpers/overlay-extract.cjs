@@ -112,7 +112,7 @@ const NAMED_SLICES = {
   tipGlobalEsc: ['    function tipGlobalEsc(e) {', '    listenGlobal(document, "keydown", tipGlobalEsc'],
   hideTipFn: ['    function hideTip(force, cause) {', '    function positionTip(el, keepTop) {'],
   zuBarSpeedView: ['  var DEFAULT_CHARS_PER_TOKEN = 2;', '  /* 思考态动效图标'],
-  positionSubPop: ['    function positionSubPop() {', '    var subRateTimer = 0;'],
+  positionSubPop: ['    function subPopBarRect() {', '    var subRateTimer = 0;'],
   buildSubPop: ['    function subPopItems(sub) {', '    function positionSubPop() {'],
   /* v481 面板 800ms tick：估速文案刷新（.subrate 与左列 .zu-spnav-live 双选择器契约） */
   subRateTickPanel: ['    function subRateTickPanel() {', '    function subPopFollowPush(view) {'],
