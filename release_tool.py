@@ -819,9 +819,18 @@ def gitcode_mirror(asset, manifest_path, manifest, notes, tag, gitcode_repo, out
                 "gitcode release tag disagrees after create")
         if create_only:
             # 两次查询之间同名 Release 出现（404→POST 返回的是既有发布）时无法判定归属：
-            # 新建响应带任何附件即视为既有发布——宁可拒绝，也绝不对未知目标 PUT。
+            # 新建响应带任何「上传的附件」即视为既有发布——宁可拒绝，也绝不对未知目标 PUT。
+            # GitCode 新建即生成平台自动源码归档（assets 条目 type=source：vX.Y.Z.zip／.tar.gz／
+            # .tar.bz2／.tar，ops/RELEASE.md「不计平台自动源码归档」），那不是任何人上传的附件、不算；
+            # 但只有 name 与正文都仍是本次写入的值，才把「只剩平台归档」认作刚新建的发布
+            # （v1.5.45 首发 2027-01-03 实测：新建响应带 4 个 source 归档，严格模式因此误拒上传）。
             created_assets = release.get("assets")
-            require(isinstance(created_assets, list) and not created_assets,
+            uploaded = [entry for entry in created_assets
+                        if not (isinstance(entry, dict) and entry.get("type") == "source")] \
+                if isinstance(created_assets, list) else None
+            normalize = lambda text: str(text or "").replace("\r\n", "\n").strip()
+            ours = release.get("name") == tag and normalize(release.get("body")) == normalize(notes)
+            require(uploaded is not None and not uploaded and ours,
                     "gitcode release create returned a release that already carries assets; ownership "
                     "cannot be established under RAXBOX_RELEASE_CREATE_ONLY — refusing to upload")
 
