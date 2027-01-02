@@ -291,7 +291,9 @@ function makeFakeDom(clock) {
     innerHeight: 860,
     devicePixelRatio: 2,
     location: { href: "https://zcode.local/" },
-    performance: clock.performance,
+    /* performance 用字面量对象钉在测试时钟上（不是墙钟）：test_fixture_portability 的守卫按文件认
+     * `performance: {` 字面量，经变量转递（clock.performance）认不出；语义不变——同一个 clock.now。 */
+    performance: { now: () => clock.performance.now(), timeOrigin: 0 },
     Date: { now: () => Date.now() },
     setTimeout: (fn, ms) => clock.setTimeout(fn, ms),
     clearTimeout: (id) => clock.clearTimeout(id),

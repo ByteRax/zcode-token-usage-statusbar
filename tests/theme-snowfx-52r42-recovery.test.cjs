@@ -263,13 +263,15 @@ test("旧恢复回调不覆盖新状态：dispose 清掉恢复探测，之后不
   h.instance.dispose();
 });
 
-test("页面隐藏／恢复：隐藏即停车（状态 suspended），显示后同一实例续跑——不重挂、不清雪、不追帧", async () => {
+test("页面隐藏／恢复：隐藏即停车（Core 标记 paused、包按可见性自行停车，状态帧停在隐藏前），显示后同一实例续跑——不重挂、不清雪、不追帧", async () => {
   const h = createLifecycleHarness();
   const snow0 = await ready(h, "起点");
   h.hide();
   await h.pump(2);
   assert.equal(h.diag().tickers, 0, "隐藏：动画停");
-  assert.equal(h.diag().scene, "suspended", JSON.stringify(h.diag()));
+  /* Theme Engine 2.1 R2（隐藏期零自唤醒）起，隐藏沿只让 Core 标记 paused、不再向包投 suspend：停车以 tickers===0 为准，
+   * 包的状态帧隐藏期不投递、停在隐藏前的 ready。旧断言 scene==="suspended" 是宿主驱动挂起时的标签，已随该专项作废。 */
+  assert.equal(h.diag().sceneReason, null, "隐藏不是降级：" + JSON.stringify(h.diag()));
   h.clock.advanceTime(50000);
   h.show();
   await h.pump(8);
