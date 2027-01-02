@@ -2722,7 +2722,7 @@ test('adaptive 状态随帧样本新鲜度自愈：样本过期时装的层在�
   boot.syncModules();
   assert.equal(statusOf(env, 'adaptive').appliedState, 'applied', '帧恢复后自己回到 applied（修前停在 deferred）');
   const wrapped = store.subscribe;
-  assert.equal(wrapped, wrapped, 'sanity');
+  assert.notEqual(wrapped, origSub, 'throttle 确实被包了一层——后面「状态重评不换引用」的断言以此为基准');
   // 稳定后不每拍重跑 zuPatchSync：每拍只做一次新鲜度核对，状态表与包装引用都不动
   let reads = 0;
   env.sb.zuRcStoreSample = () => { reads++; return env.sample; };
@@ -2807,9 +2807,35 @@ test('adaptive 状态自愈的代价上限：稳定态 / 未验收 / 缺依赖�
   boot.syncModules();
   assert.equal(statusOf(env, 'adaptive').appliedState, 'deferred');
   assert.equal(statusOf(env, 'adaptive').reason, 'needs-throttle');
+  // 依赖缺席优先于样本过期：throttle 没装且样本同时过期时，同步写下的原因仍是 needs-throttle（分支先后由此钉住）
   env.sample = staleSample();
+  env.cfg.thresholds = { warnMs: 60, badMs: 120 };   // 改一个签名项，逼一次同步
+  boot.syncModules();
+  assert.equal(statusOf(env, 'adaptive').reason, 'needs-throttle', 'throttle 缺席的原因不被帧观测原因盖掉');
   c = countSync(env);
   boot.tick(); boot.tick();
   assert.equal(c.read(), 0, '缺依赖：样本过期也不逐拍重跑同步');
   c.restore();
+});
+
+test('adaptive 的新鲜度判定对坏样本 fail-closed：帧 P95 为 NaN、采样时间非数都按「帧观测不可用」处理，样本修好即回 applied', () => {
+  /* 2027-01-02 B 路审查：zuPatchFrameFresh 的两道闸（数值有限、采样时间为数）此前没有用例，去掉任一道都不会红。
+     采样时刻恰好压在 30 秒界上的那一格要看真实时钟有没有再走 1ms，无法确定性复现，这里不钉。 */
+  const store = makeStore({ rows: [] });
+  const env = makeEnv({ store, pane: makePane(store), bootParts: ['05-resmon-zz-boot.js'] });
+  env.cfg.thresholds = { warnMs: 50, badMs: 100 };
+  env.cfg.patches.throttle = true;
+  env.cfg.patches.adaptive = true;
+  const boot = env.sb.window.__zuBootTest;
+  env.sample = { sampledAt: Date.now(), values: { p95: NaN } };
+  boot.syncModules();
+  assert.equal(statusOf(env, 'throttle').appliedState, 'applied');
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'deferred');
+  assert.equal(statusOf(env, 'adaptive').reason, 'frame-obs-unavailable', '帧 P95 为 NaN 不算新鲜');
+  env.sample = { sampledAt: String(Date.now()), values: { p95: 40 } };   // 数字字符串：能过 isFinite 的强转，只认 number 类型
+  boot.tick();
+  assert.equal(statusOf(env, 'adaptive').reason, 'frame-obs-unavailable', '采样时间不是 number 不算新鲜（不重评成 applied）');
+  env.sample = { sampledAt: Date.now(), value: 40 };   // 单值形状
+  boot.tick();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'applied', '样本修好即回 applied');
 });

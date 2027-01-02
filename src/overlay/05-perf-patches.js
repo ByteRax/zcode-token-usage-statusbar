@@ -730,8 +730,8 @@ function zuPatchFrameFresh() {
  * 每次读样本新鲜度），状态行却只在 zuPatchSync 里写——而同步拍只在配置签名变化 / store 换代 / store 晚到重试时才跑。
  * 层是在帧样本过期时装上的（显示器休眠期间热重载、观测重开），醒来后帧照常到达，状态行却一直停在
  * deferred(frame-obs-unavailable)，直到下一次配置变化或切会话；反过来窗口转后台后样本过期，「已生效」也不回落。
- * 这里记下上一次给 adaptive 写状态时样本是否新鲜；对账拍与帧入口发现「请求了 adaptive、依赖齐全、新鲜度变了」
- * 就强制再跑一次 zuPatchSync（每次翻转至多一次，稳定时每拍只多一次样本读取）。 */
+ * 这里记下上一次给 adaptive 写状态时样本是否新鲜；对账拍与 store 数据帧入口（都经 zuRcSyncModules）发现「请求了 adaptive、依赖齐全、新鲜度变了」
+ * 就强制再跑一次 zuPatchSync（每次翻转至多一次，稳定时每拍只多一次样本读取）。函数里的「请求了 adaptive」判定是防御性冗余：未请求时同步开头已把它复位成 null。 */
 var ZU_PATCH_ADAPT_FRESH_SEEN = null;   /* null = 上一次同步没给 adaptive 写「已生效 / 帧观测不可用」这两种状态 */
 function zuPatchAdaptiveStatusStale() {
   if (ZU_PATCH_ADAPT_FRESH_SEEN === null) return false;
