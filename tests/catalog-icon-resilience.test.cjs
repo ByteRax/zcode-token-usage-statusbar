@@ -9,6 +9,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { githubReleaseFromCatalog, validateManifest, downloadRelease, PLUGIN_ID } = require("../plugin-release.cjs");
 const crypto = require("crypto");
+const path = require("path");
 
 const REPO = "ByteRax/zcode-token-usage-statusbar";
 const VERSION = "1.5.6";
@@ -59,7 +60,7 @@ test("install flow (downloadRelease) never requests the icon URL", async () => {
   };
   const runUnpack = (python, args) => {
     const out = args[args.indexOf("--output") + 1];
-    return { ok: true, version: VERSION, marketplaceRoot: out, pluginRoot: out + "/plugins/zcode-token-usage-statusbar" };
+    return { ok: true, version: VERSION, marketplaceRoot: out, pluginRoot: path.join(out, "plugins", "zcode-token-usage-statusbar") };
   };
   const result = await downloadRelease(selected, "python3", fetch, runUnpack);
   assert.ok(result);

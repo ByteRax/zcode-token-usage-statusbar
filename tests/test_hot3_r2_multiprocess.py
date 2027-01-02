@@ -40,11 +40,12 @@ def _write_vis(root, name, data):
         handle.write(data)
         handle.flush()
         os.fsync(handle.fileno())
-    dfd = os.open(str(path.parent), os.O_RDONLY)
-    try:
-        os.fsync(dfd)
-    finally:
-        os.close(dfd)
+    if os.name != "nt":   # Windows 不能用 os.open 打开目录（PermissionError）；目录项 fsync 是 APFS 专用对策
+        dfd = os.open(str(path.parent), os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
     landed = path.read_bytes()   # 写后读回：确认这批字节对本机立即可见（见 docstring 的环境怪异）
     assert landed == data, "刚写入的字节读回不一致（%s）" % path
     return path

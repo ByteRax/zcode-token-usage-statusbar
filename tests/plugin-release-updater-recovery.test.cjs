@@ -158,20 +158,22 @@ function assertNoInstall(f) {
 
 test("mirror install journals the transaction before patching, restores after, and leaves no journal", async (t) => {
   const f = fixture(t);
-  let journalDuringInstall = null;
+  let journalDuringInstall = null, journalModeDuringInstall = 0, entryDuringInstall = null;
   f.afterInstall = () => {
-    // 安装时刻：事务日志已先于补丁落盘，内容足以在进程被杀后独立恢复（0600、受限原件、双侧摘要、身份）。
+    // 安装时刻：事务日志已先于补丁落盘。这里只采集、不断言：CLI 桩在调用本回调前已写安装记录，
+    // 回调里抛出的断言会被更新器的「宿主已提交但 CLI 非零退出」复核路径吞掉；断言放在 request 返回之后。
     journalDuringInstall = readJson(f.journalFile);
-    assert.equal(fs.statSync(f.journalFile).mode & 0o777, 0o600);
-    const entry = readJson(f.catalogFile).plugins[0];
-    assert.equal(entry.version, "1.2.0");
-    assert.equal(entry.source.url, f.mirrorRelease.archive.browser_download_url);
-    assert.equal(entry.source.sha256, f.mirrorManifest.asset.sha256);
+    journalModeDuringInstall = fs.statSync(f.journalFile).mode & 0o777;
+    entryDuringInstall = readJson(f.catalogFile).plugins[0];
   };
   await f.updater.request({ action: "update" });
   const status = f.updater.status();
   assert.equal(status.phase, "updated", status.error);
   assert.ok(journalDuringInstall, "安装时刻事务日志必须已落盘");
+  if (process.platform !== "win32") assert.equal(journalModeDuringInstall, 0o600);   // Windows 没有 POSIX 权限位
+  assert.equal(entryDuringInstall.version, "1.2.0");
+  assert.equal(entryDuringInstall.source.url, f.mirrorRelease.archive.browser_download_url);
+  assert.equal(entryDuringInstall.source.sha256, f.mirrorManifest.asset.sha256);
   assert.equal(journalDuringInstall.schema, 1);
   assert.equal(path.resolve(journalDuringInstall.file), path.resolve(f.catalogFile));
   assert.equal(journalDuringInstall.patchedSha256,
@@ -221,8 +223,11 @@ test("a restore write failure keeps the journal, blocks mirror writes and retrie
   const f = fixture(t);
   seedMirrorTx(f);
   const marketDir = path.dirname(f.catalogFile);
-  fs.chmodSync(marketDir, 0o500);        // 恢复写失败（目录不可写；ENOSPC/EPERM 走同一写回失败路径）
-  t.after(() => { try { fs.chmodSync(marketDir, 0o755); } catch (e) { } });
+  // 恢复写失败：POSIX 让目录不可写；Windows 上目录 chmod 只动只读位、不改变可写性，改为把目标清单设只读——
+  // 写回走 tmp+rename，覆盖只读目标在 Windows 上失败（ENOSPC/EPERM 走同一写回失败路径）。
+  fs.chmodSync(marketDir, 0o500);
+  if (process.platform === "win32") fs.chmodSync(f.catalogFile, 0o444);
+  t.after(() => { try { fs.chmodSync(marketDir, 0o755); } catch (e) { } try { fs.chmodSync(f.catalogFile, 0o644); } catch (e) { } });
   f.offline = true;
   await f.updater.request({ action: "check" });
   f.offline = false;
@@ -235,6 +240,7 @@ test("a restore write failure keeps the journal, blocks mirror writes and retrie
   assert.match(f.updater.status().error, /镜像补丁事务尚未恢复/);
   // 修复权限后重试：同一条恢复入口收敛，随后镜像安装照常完成。
   fs.chmodSync(marketDir, 0o755);
+  if (process.platform === "win32") fs.chmodSync(f.catalogFile, 0o644);
   await recoverViaCheck(f);
   catalogIs(f, f.catalog);
   assert.equal(txPresent(f), false);
@@ -418,13 +424,21 @@ function runDriver(stage, dir) {
   return spawnSync(process.execPath, [DRIVER, stage, dir], { encoding: "utf8", timeout: 60000 });
 }
 
+/* Windows 没有真实信号：process.kill(., "SIGKILL") 经 TerminateProcess 结束进程，子进程以退出码 1 退出、
+ * signal 为 null。断点层关心的只是「驱动确实在断点处被杀、没走到收尾」，判据按平台取。 */
+function assertKilledAtBreakpoint(run) {
+  assert.ok(!/driver stage did not crash/.test(run.stderr || ""), `driver 未在断点被杀: ${run.stderr}`);
+  if (process.platform === "win32") assert.ok(run.signal === null && run.status !== 0, `driver 应被终止: status=${run.status} signal=${run.signal}`);
+  else assert.equal(run.signal, "SIGKILL", `driver 应在断点被杀: ${run.stderr}`);
+}
+
 /* 每个断点：崩溃 → 盘面快照 → 重启两次（各 tick）→ 再次查更；全程断言不重复提交、不混版、提示不丢。 */
 function breakpointTest(stage, variant, expect) {
   test(`breakpoint ${stage}: SIGKILL mid-transaction, two restarts converge without a duplicate commit`, async (t) => {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zusage-breakpoint-")));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const crashed = runDriver(stage, dir);
-    assert.equal(crashed.signal, "SIGKILL", `driver 应在断点被杀: ${crashed.stderr}`);
+    assertKilledAtBreakpoint(crashed);
     const fx = driverPaths(dir);
     const before = snapshot(fx);
     const first = continuationFixture(t, dir, variant);
@@ -492,7 +506,10 @@ test("breakpoint pid-live-orphan: a live orphan pid defers recovery until it exi
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zusage-breakpoint-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const crashed = runDriver("pid-live-orphan", dir);
-  assert.equal(crashed.signal, "SIGKILL", crashed.stderr);
+  // 孤儿先登记到 t.after：断言失败时也必须收掉，否则遗留常驻子进程。
+  const orphanPid = (() => { try { return readJson(path.join(driverPaths(dir).runtime, "plugin-update.json")).pendingPid; } catch (e) { return 0; } })();
+  t.after(() => { if (Number.isSafeInteger(orphanPid) && orphanPid > 0) { try { process.kill(orphanPid, "SIGKILL"); } catch (e) { } } });
+  assertKilledAtBreakpoint(crashed);
   const fx = driverPaths(dir);
   const before = snapshot(fx);
   assert.equal(before.pendingPidSet, true);        // 孤儿安装进程 PID 已记录（真实子进程，仍存活）
@@ -532,7 +549,7 @@ breakpointTest("mirror-journal-written-patch-pending", "mirror", (before, afterF
   // 不盲写清单，再按原链路装上（提交恰一次）。
   // expect 回调在三次重启之后才执行，所以盘面断言只能读 before 快照（快照时刻＝被杀后、任何重启前）。
   assert.equal(before.journal, true, "transaction journal must already be on disk at the breakpoint (WAL: journal before patch)");
-  assert.equal(before.journalMode & 0o777, 0o600, "journal must be 0600");
+  if (process.platform !== "win32") assert.equal(before.journalMode & 0o777, 0o600, "journal must be 0600");   // Windows 没有 POSIX 权限位
   const originalCatalog = sha256(JSON.stringify(driverOriginalCatalog()));
   assert.equal(before.catalogSha, originalCatalog, "patch bytes must not have been written yet");
   assert.equal(before.installs, 0);
@@ -558,8 +575,9 @@ test("a reused pid is never treated as a finished installer and never reinstalls
 test("an EPERM pid probe (process owned by another user) also defers recovery", async (t) => {
   const f = fixture(t);
   // pid 1（launchd）对普通用户 kill(.,0) 返回 EPERM 而非 ESRCH：只探测、不发信号。
+  // Windows 没有 pid 1：取 pid 4（System），非特权进程 OpenProcess 被拒即 EPERM；即便探测成功也按存活处理，同样只推迟不恢复。
   writeJson(f.stateFile, { checkedAt: 99950000, lastAttempt: 99950000, pendingSync: true,
-    pendingVersion: "1.0.0", pendingPid: 1, pendingRelease: null });
+    pendingVersion: "1.0.0", pendingPid: process.platform === "win32" ? 4 : 1, pendingRelease: null });
   await f.updater.request({ action: "check" });
   assert.equal(f.updater.status().phase, "updating");
   assertNoInstall(f);
@@ -573,13 +591,16 @@ test("an unwritable runtime (ENOSPC/EACCES class) keeps pending, then re-syncs o
   f.record.version = "1.2.0";
   f.record.source = clone(f.mirrorCatalog().plugins[0].source);
   writeJson(f.recordFile, { version: 1, plugins: [f.record] });
-  fs.chmodSync(f.runtime, 0o500);        // 写不进（clearPending 落盘失败；ENOSPC 走同一 writeJson 失败路径）
-  t.after(() => { try { fs.chmodSync(f.runtime, 0o755); } catch (e) { } });
+  // 写不进（clearPending 落盘失败；ENOSPC 走同一 writeJson 失败路径）：POSIX 目录不可写；Windows 目标状态文件只读。
+  fs.chmodSync(f.runtime, 0o500);
+  if (process.platform === "win32") fs.chmodSync(f.stateFile, 0o444);
+  t.after(() => { try { fs.chmodSync(f.runtime, 0o755); } catch (e) { } try { fs.chmodSync(f.stateFile, 0o644); } catch (e) { } });
   await f.updater.request({ action: "check" });
   assert.equal(f.updater.status().phase, "error");
   assert.equal(readJson(f.stateFile).pendingSync, true);   // 同步失败保留 pending
   assert.equal(f.installs, 0);                             // 绝不重复安装
   fs.chmodSync(f.runtime, 0o755);
+  if (process.platform === "win32") fs.chmodSync(f.stateFile, 0o644);
   await f.updater.request({ action: "check" });            // 复核后仅补同步
   assert.equal(f.installs, 0);
   assert.equal(f.updater.status().phase, "updated", f.updater.status().error);
@@ -602,7 +623,7 @@ test("a busy update lock blocks the check before any install or recovery", async
 
 test("runtime_lock receipts match what plugin-updater.cjs parses (对拍)", async (t) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zusage-receipt-")));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }));
   const runtime = path.join(dir, "runtime");
   fs.mkdirSync(runtime, { recursive: true });
   // --update-config：成功回执恰为 {ok, changed, revision}（updateConfig 逐字段校验的形状）。
@@ -641,7 +662,11 @@ test("runtime_lock receipts match what plugin-updater.cjs parses (对拍)", asyn
     assert.deepEqual(JSON.parse(lockedLine), { locked: true });
     const busyRun = spawnSync(PYTHON, [RUNTIME_LOCK, "--hold", path.join(runtime, "receipt.lock")], { encoding: "utf8", timeout: 15000 });
     assert.deepEqual(JSON.parse(busyRun.stdout.trim()), { locked: false });
-  } finally { holder.kill("SIGKILL"); }
+  } finally {
+    const exited = new Promise((resolve) => holder.once("exit", resolve));   // Windows：进程退出前锁文件删不掉
+    holder.kill("SIGKILL");
+    await exited;
+  }
 });
 
 test("overlay_install.py sync receipt carries the fields the updater reads (changed/preserved/restartRecorded)", async (t) => {

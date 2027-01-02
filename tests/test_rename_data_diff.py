@@ -89,19 +89,22 @@ class RenameDataDiffTests(unittest.TestCase):
         self.assertEqual(today["input"], 12345 + 8000 + 900 + 5000)
         ap = report["sides"]["new"]["projection"]["all_projects_totals"]
         self.assertEqual(ap["input"], 53245)
-        # 假密钥内容与权限位被如实报告（0600）
+        # 假密钥内容与权限位被如实报告（POSIX 0600；Windows 没有 POSIX 权限位，stat 恒报 0666）
         self.assertEqual(report["sides"]["new"]["quota_secrets"],
                          {"sha256": driver.sha256_file(self.sample / "runtime" / "quota-secrets.json"),
-                          "mode": "0o600"})
+                          "mode": "0o666" if os.name == "nt" else "0o600"})
 
     def test_corrupted_sample_reports_every_fault(self):
         code, report = self.run_diff("broken", sample_new=self.broken)
         self.assertEqual(code, 1)
         self.assertFalse(report["equal"])
         groups = report["diff"]
-        # 坏点3：权限位差异被点名
-        self.assertIn({"path": "$.quota_secrets.mode", "leaf": "mode", "old": '"0o600"', "new": '"0o644"'},
-                      groups["quota_secrets"])
+        # 坏点3：权限位差异被点名（Windows 上 chmod 是空操作，这个坏点构造不出来：只能断言工具不谎报）
+        if os.name == "nt":
+            self.assertFalse([d for d in groups.get("quota_secrets", []) if d.get("leaf") == "mode"])
+        else:
+            self.assertIn({"path": "$.quota_secrets.mode", "leaf": "mode", "old": '"0o600"', "new": '"0o644"'},
+                          groups["quota_secrets"])
         # 坏点2：运行配置字节与生效配置都变（raxboxFuture 被丢）
         self.assertIn("runtime_config_sha256", groups)
         self.assertIn("effective_config", groups)
