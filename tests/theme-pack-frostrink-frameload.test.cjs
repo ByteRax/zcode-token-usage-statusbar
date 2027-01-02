@@ -637,7 +637,7 @@ test("dt 截断与恢复不追帧：10s 空窗首帧重置基准，逐帧 dt ≤
   inst.dispose();
 });
 
-test("hidden 判定先短路 document.visibilityState：隐藏路径零 DOM 查询（不读 gate），恢复后恢复读", () => {
+test("hidden 判定先短路 document.visibilityState：隐藏路径零 DOM 查询（不读 gate），轮询一并撤账，恢复后恢复读", () => {
   const dom = makeFakeDom();
   const posted = [];
   let qsaCalls = 0;
@@ -653,7 +653,18 @@ test("hidden 判定先短路 document.visibilityState：隐藏路径零 DOM 查�
   assert.equal(qsaCalls, 0, "hidden 短路：gate 与 composer 两轮 DOM 查询全部跳过");
   const diag = dom.win.__raxThemeDiag();
   assert.equal(diag.frozen, true, "hidden 保冰不解冻");
-  assert.equal(diag.tickers, 1, "rAF/唤醒循环停（只剩 5s 自愈 interval 一支 ticker）");
+  assert.equal(diag.tickers, 0, "循环与 5s 自愈轮询全部撤账（前台/隐藏分开记账，隐藏 ticker=0）");
+  assert.equal([...dom.timers.values()].filter((t) => t.interval).length, 0, "hidden 清 pollTimer（轮询与恢复监听分离）");
+
+  /* 5s/10s 边界（4999/5000/5001 与 9999/10000/10001 模拟毫秒）：隐藏窗口零出帧、零定时器触发 */
+  const framesAtHide = dom.win.__raxThemeDiag().frames;
+  let hiddenMs = 0;
+  for (const step of [4999, 1, 1, 4998, 1, 1]) {
+    dom.pump(step);
+    hiddenMs += step;
+    assert.equal(dom.win.__raxThemeDiag().frames, framesAtHide, "隐藏窗口累计 " + hiddenMs + "ms 处零出帧");
+    assert.equal([...dom.timers.values()].length, 0, "隐藏窗口累计 " + hiddenMs + "ms 处无挂账定时器");
+  }
 
   dom.doc.visibilityState = "visible";
   dom.doc.dispatchEvent({ type: "visibilitychange" });

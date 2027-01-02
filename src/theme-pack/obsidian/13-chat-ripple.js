@@ -39,6 +39,9 @@ function zuObsidianRippleWorkerMain() {
   var calmZones = new Float32Array(16), calmCount = 0;
   var fullUploads = 0, subUploads = 0, disposed = false, peakWave = 0;
   var canvas = null, vsSrc = "", fsSrc = "";
+  /* R2（IF-R2.0 §4a）：Worker 侧实计——scheduled/fired/draw/ticks/ipc 随 stats 上报宿主合并 */
+  var ctS = 0, ctF = 0, ctD = 0, ctT = 0, ctI = 0;
+  function post(msg) { ctI++; self.postMessage(msg); }
 
   function now() {
     return typeof performance === "object" && performance && typeof performance.now === "function"
@@ -244,8 +247,9 @@ function zuObsidianRippleWorkerMain() {
     var t = now();
     if (!force && t - lastReportMs < 480) return;
     lastReportMs = t;
-    /* W2：t＝Worker 累计相位随 stats 下发，主线程回退时采纳，回退／暂停／恢复相位不跳变 */
-    self.postMessage({ type: "stats", frames: frames, waves: fieldActive ? 1 : 0, peak: peakWave, cols: cols, rows: rows, fullUploads: fullUploads, subUploads: subUploads, t: timeSec });
+    /* W2：t＝Worker 累计相位随 stats 下发，主线程回退时采纳，回退／暂停／恢复相位不跳变；
+     * R2：ct 随 stats 上报宿主（wakesWorkers 合并） */
+    post({ type: "stats", frames: frames, waves: fieldActive ? 1 : 0, peak: peakWave, cols: cols, rows: rows, fullUploads: fullUploads, subUploads: subUploads, t: timeSec, ct: { scheduled: ctS, fired: ctF, draw: ctD, ticks: ctT } });
   }
   function drawFrame(dt) {
     if (disposed || !gl || !prog || !canvas || !cellData || width <= 0 || height <= 0) return;
@@ -290,6 +294,7 @@ function zuObsidianRippleWorkerMain() {
     if (uniforms.uCalmZones) gl.uniform4fv(uniforms.uCalmZones, calmZones);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     frames++;
+    ctD++;
     report(false);
   }
   function stopLoop() {
@@ -301,8 +306,10 @@ function zuObsidianRippleWorkerMain() {
   function scheduleTick() {
     if (disposed || rafId !== null || wakeTimer !== null || !enabled || paused || ambient <= 0.005 || !gl) return;
     if (slowBreath && typeof setTimeout === "function") {
+      ctS++;
       wakeTimer = setTimeout(function () {
         wakeTimer = null;
+        ctF++; ctT++;
         if (disposed || !enabled || paused || ambient <= 0.005) { clearGL(); return; }
         var t = now();
         var elapsed = Math.max(100, t - lastDrawMs);
@@ -316,6 +323,7 @@ function zuObsidianRippleWorkerMain() {
     lastDrawMs = now();
     function tick(ts) {
       rafId = null;
+      ctF++; ctT++;
       if (disposed || !enabled || paused || ambient <= 0.005) { clearGL(); return; }
       var t = typeof ts === "number" ? ts : now();
       var minInterval = (fieldActive || prismBurst > 0.02 || ptrS > 0.04) ? 0 : (isHome ? 28 : 66);
@@ -324,8 +332,10 @@ function zuObsidianRippleWorkerMain() {
         lastDrawMs = t;
         drawFrame(Math.min(0.05, Math.max(0.004, elapsed / 1000)));
       }
+      ctS++;
       rafId = requestAnimationFrame(tick);
     }
+    ctS++; /* 当前这次登记 */
     rafId = requestAnimationFrame(tick);
   }
   function applyCfg(c) {
@@ -395,7 +405,7 @@ function zuObsidianRippleWorkerMain() {
       glyphs = m.glyphs; digitsLen = m.digitsLen; glyphCount = glyphs.length;
       if (m.cfg && m.cfg.dp) { cellW = m.cfg.dp.cw; cellH = m.cfg.dp.ch; fontSize = m.cfg.dp.fs; densityScale = m.cfg.dp.scale; }
       var ok = initGL();
-      self.postMessage({ type: "ready", ok: ok });
+      post({ type: "ready", ok: ok });
       if (ok) { applyCfg(m.cfg); if (m.width > 0 && m.height > 0) applyResize(m.width, m.height, m.dpr); }
     } else if (m.type === "resize") {
       applyResize(m.width, m.height, m.dpr);
@@ -422,6 +432,13 @@ function zuObsidianRippleWorkerMain() {
       } else { ptrTS = 0; }
     } else if (m.type === "clear") {
       fieldActive = false; if (waveCur) { waveCur.fill(0); wavePrev.fill(0); waveNext.fill(0); } clearGL(); report(true);
+    } else if (m.type === "pause") {
+      /* R2（IF-R2.0 §5）：隐藏硬停的验停协议——立即停循环＋清屏＋清波场，同代际回 ack */
+      paused = true;
+      fieldActive = false;
+      stopLoop();
+      clearGL();
+      post({ type: "ack", gen: typeof m.gen === "number" ? m.gen : -1 });
     } else if (m.type === "dispose") {
       disposed = true; stopLoop();
       if (gl) {
@@ -471,6 +488,14 @@ function zuObsidianCreateRippleField(opts) {
   /* Worker state */
   var worker = null, workerUrl = null, workerReady = false, workerErrors = 0;
   var workerFrames = 0, workerWaves = 0, workerFullUploads = 0, workerSubUploads = 0, workerTimeSec = 0, lastPtrPostAt = 0;
+  /* R2（IF-R2.0 §5/§4a）：隐藏硬停验停账与 Worker 计数合并（同 12-horizon-glow） */
+  var WORKER_ACK_TIMEOUT_MS = 400;
+  var hardStopState = null, rebuildPending = false;
+  var workerCt = { scheduled: 0, fired: 0, draw: 0, ticks: 0 }, workerCtRaw = null, workerIpc = 0;
+  /* FIXOBS（R2 W3 回归 R4）：暂停窗口内的 Worker 尾报（对 cfg/calm 的强制 stats flush）携带的
+   * 只是 pause 前可见期残余 ticks——暂记于此、不推进 workerCt（隐藏稳态 workerTicks 严格 0）；
+   * 回前台后的下一份 stats 按原始差值一次并回（无损、单调），随后归零。 */
+  var pauseTrailTicks = 0;
   var onWake = typeof opts.onWake === "function" ? opts.onWake : function () { };
 
   /* Main-thread state */
@@ -725,6 +750,59 @@ function zuObsidianCreateRippleField(opts) {
     if (workerUrl) { try { win.URL.revokeObjectURL(workerUrl); } catch (e) { } }
     worker = null; workerUrl = null; workerReady = false;
   }
+  function clearAckTimer() {
+    if (hardStopState && hardStopState.timer !== null) {
+      try { win.clearTimeout(hardStopState.timer); } catch (e) { }
+      hardStopState.timer = null;
+    }
+  }
+  function removeCanvasOnly() {
+    if (canvas && typeof canvas.remove === "function") canvas.remove();
+    canvas = null;
+  }
+  /* R2：隐藏硬停——Worker 路径发带代际的 pause 等验停（ack），超时 terminate＋摘画布、回前台重建；
+   * 主线程回退路径就地 pause＋清屏＋清延迟脉冲账。调用方保证这是隐藏处理的第一批动作。 */
+  function hardStop(gen) {
+    paused = true;
+    fieldActive = false;
+    clearTimers();
+    clearAckTimer();
+    if (mode === "worker-webgl2" && worker) {
+      hardStopState = { gen: gen, sentAt: nowMsOf(), timer: null, acked: false, ackMs: null, timedOut: false };
+      try { worker.postMessage({ type: "pause", gen: gen }); } catch (e) { }
+      if (typeof win.setTimeout === "function") {
+        hardStopState.timer = win.setTimeout(function () {
+          hardStopState.timer = null;
+          if (!hardStopState || hardStopState.acked || !worker) return;
+          hardStopState.timedOut = true;
+          workerErrors++;
+          rebuildPending = true;
+          disposeWorker();
+          removeCanvasOnly();
+        }, WORKER_ACK_TIMEOUT_MS);
+      }
+    } else {
+      hardStopState = { gen: gen, sentAt: nowMsOf(), timer: null, acked: true, ackMs: 0, timedOut: false };
+      rebuildPending = false;
+      clear();
+    }
+  }
+  function nowMsOf() {
+    return typeof performance === "object" && performance && typeof performance.now === "function" ? performance.now() : Date.now();
+  }
+  function resumeFromHidden() {
+    paused = false;
+    clearAckTimer();
+    if (hardStopState && hardStopState.timedOut) rebuildPending = true;
+    if (rebuildPending && host) {
+      rebuildPending = false;
+      removeCanvasOnly();
+      canvas = createCanvasElement();
+      host.appendChild(canvas);
+      if (!tryInitWorker(canvas)) { if (!initGL(canvas)) mode = "2d"; }
+      if (width > 0 && height > 0) resize(width, height);
+    }
+  }
   function clearTimers() {
     while (pendingTimers.length > 0) {
       try { win.clearTimeout(pendingTimers.pop()); } catch (e) { }
@@ -765,9 +843,17 @@ function zuObsidianCreateRippleField(opts) {
       w.onmessage = function (ev) {
         var m = ev && ev.data;
         if (!m || worker !== w) return;
+        workerIpc++;
         if (m.type === "ready") {
           if (m.ok) workerReady = true;
           else { workerErrors++; fallbackFromWorker(); }
+        } else if (m.type === "ack") {
+          /* R2：验停回执——记录暂停至 ACK 毫秒数并撤超时定时器 */
+          if (hardStopState && !hardStopState.acked && m.gen === hardStopState.gen) {
+            hardStopState.acked = true;
+            hardStopState.ackMs = Math.max(0, Math.round(nowMsOf() - hardStopState.sentAt));
+            clearAckTimer();
+          }
         } else if (m.type === "stats") {
           workerFrames = m.frames || workerFrames;
           workerWaves = m.waves || 0;
@@ -777,6 +863,25 @@ function zuObsidianCreateRippleField(opts) {
           if (typeof m.t === "number" && isFinite(m.t)) workerTimeSec = m.t;
           workerFullUploads = m.fullUploads || workerFullUploads;
           workerSubUploads = m.subUploads || workerSubUploads;
+          if (m.ct) {
+            if (paused) {
+              /* FIXOBS（R2 W3 回归 R4）：暂停窗口内的尾报只记不并——pause 前可见期残余 ticks 的
+               * 强制 flush 不得推进 workerCt（真机 collect 实例行 hideSnap→endSnap 口径下就是
+               * 这部分把隐藏稳态 workerTicks 顶成 +2）；差额暂记 pauseTrail，回前台后的下一份
+               * stats 按原始差值一次并回（workerCtRaw 保持 hide 边沿值，账目无损、单调）。 */
+              pauseTrailTicks = Math.max(0, (m.ct.ticks | 0) - (workerCtRaw ? workerCtRaw.ticks : 0));
+            } else {
+              /* 累计合并：Worker 重建后按差值续加（负差即重建，取全量） */
+              var raw = workerCtRaw || { scheduled: 0, fired: 0, draw: 0, ticks: 0 };
+              var dS = (m.ct.scheduled | 0) - raw.scheduled; if (dS < 0) dS = m.ct.scheduled | 0;
+              var dF = (m.ct.fired | 0) - raw.fired; if (dF < 0) dF = m.ct.fired | 0;
+              var dD = (m.ct.draw | 0) - raw.draw; if (dD < 0) dD = m.ct.draw | 0;
+              var dT = (m.ct.ticks | 0) - raw.ticks; if (dT < 0) dT = m.ct.ticks | 0;
+              workerCt.scheduled += dS; workerCt.fired += dF; workerCt.draw += dD; workerCt.ticks += dT;
+              workerCtRaw = { scheduled: m.ct.scheduled | 0, fired: m.ct.fired | 0, draw: m.ct.draw | 0, ticks: m.ct.ticks | 0 };
+              pauseTrailTicks = 0;
+            }
+          }
         }
       };
       w.onerror = function () { if (worker !== w) return; workerErrors++; fallbackFromWorker(); };
@@ -1178,6 +1283,9 @@ function zuObsidianCreateRippleField(opts) {
   function dispose() {
     clearTimers();
     fieldActive = false;
+    clearAckTimer();
+    hardStopState = null;
+    rebuildPending = false;
     if (mode === "worker-webgl2") disposeWorker();
     else { clear(); disposeGL(); }
     if (canvas && typeof canvas.remove === "function") canvas.remove();
@@ -1206,6 +1314,8 @@ function zuObsidianCreateRippleField(opts) {
     isOffloaded: isOffloaded,
     isBusy: isBusy,
     needsFrame: needsFrame,
+    hardStop: hardStop,
+    resumeFromHidden: resumeFromHidden,
     info: function () {
       var off = isOffloaded();
       return {
@@ -1220,7 +1330,13 @@ function zuObsidianCreateRippleField(opts) {
       cols: cols,
       rows: rows,
       t: off ? workerTimeSec : timeSec,
-      uploads: { full: off ? workerFullUploads : fullUploads, sub: off ? workerSubUploads : subUploads }
+      uploads: { full: off ? workerFullUploads : fullUploads, sub: off ? workerSubUploads : subUploads },
+      /* R2（IF-R2.0 §4a/§5）：Worker 槽计数与验停诊断（layout/audio 在 Worker 内不存在，恒 0） */
+      workerCt: { scheduled: workerCt.scheduled, fired: workerCt.fired, draw: workerCt.draw, layout: 0, workerTicks: workerCt.ticks, audio: 0, ipc: workerIpc },
+      pauseTrailTicks: pauseTrailTicks,
+      lastPauseAckMs: hardStopState && hardStopState.ackMs !== null ? hardStopState.ackMs : null,
+      pauseTimedOut: !!(hardStopState && hardStopState.timedOut),
+      hardStopGen: hardStopState ? hardStopState.gen : null
       };
     }
   };

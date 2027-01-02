@@ -605,16 +605,27 @@ test("frostrink lifecycle: #30 firstFrame, idle freeze, hockey/kite render, inst
   dom.dock.dispatchEvent({ type: "pointerdown", target: dom.dock, clientX: 20, clientY: 20 });
   assert.equal(dom.win.__raxThemeDiag().frozen, true, "pointerdown outside composer must NOT thaw");
 
-  // switching to background (hidden) pauses rAF without thawing; returning to foreground resumes
+  // switching to background (hidden) pauses rAF AND clears the 5s poll + idle/wake timers; foreground resumes both
   const tickersBeforeHidden = dom.win.__raxThemeDiag().tickers;
+  assert.equal(tickersBeforeHidden, 2, "前台冻结稳态＝rAF ticker + 5s 自愈轮询两支");
   dom.doc.visibilityState = "hidden";
   dom.doc.dispatchEvent({ type: "visibilitychange" });
   assert.equal(dom.win.__raxThemeDiag().frozen, true, "background hidden must NOT thaw");
-  assert.equal(dom.win.__raxThemeDiag().tickers, tickersBeforeHidden - 1, "background hidden should pause rAF");
+  assert.equal(dom.win.__raxThemeDiag().tickers, 0, "hidden 撤循环且撤 5s 轮询（前台/隐藏分开记账）");
+  assert.equal([...dom.timers.values()].filter((x) => x.interval).length, 0, "hidden 清 pollTimer");
+  const framesAtHide = dom.win.__raxThemeDiag().frames;
+  let hiddenMs = 0;
+  for (const step of [4999, 1, 1, 4998, 1, 1]) {  /* 5s/10s 边界逐点核查 */
+    dom.advanceNow(step);
+    hiddenMs += step;
+    assert.equal(dom.win.__raxThemeDiag().frames, framesAtHide, "hidden " + hiddenMs + "ms 处零出帧");
+    assert.equal(dom.rafs.size, 0, "hidden " + hiddenMs + "ms 处无挂账 rAF");
+    assert.equal(dom.timers.size, 0, "hidden " + hiddenMs + "ms 处无挂账定时器");
+  }
   dom.doc.visibilityState = "visible";
   dom.doc.dispatchEvent({ type: "visibilitychange" });
   assert.equal(dom.win.__raxThemeDiag().frozen, true, "returning to foreground must keep frozen ice");
-  assert.equal(dom.win.__raxThemeDiag().tickers, tickersBeforeHidden, "returning to foreground should resume rAF");
+  assert.equal(dom.win.__raxThemeDiag().tickers, tickersBeforeHidden, "returning to foreground should resume rAF and poll");
 
   // window blur -> refocus restoring focusin on the already-focused composer must NOT thaw
   dom.doc.activeElement = dom.textarea;
@@ -732,9 +743,17 @@ test("frostrink review regressions: fishing/skating scenes, freeze/thaw phases, 
   dom.composer.dispatchEvent({ type: "keydown", target: dom.textarea });
   assert.equal(dom.win.__raxThemeDiag().animPhase, "thawing");
   const tickersDuringThaw = dom.win.__raxThemeDiag().tickers;
+  assert.equal(tickersDuringThaw, 2, "前台融冰＝rAF ticker + 5s 自愈轮询两支");
   dom.doc.visibilityState = "hidden";
   dom.doc.dispatchEvent({ type: "visibilitychange" });
-  assert.equal(dom.win.__raxThemeDiag().tickers, tickersDuringThaw - 1, "hidden pauses thawing rAF");
+  assert.equal(dom.win.__raxThemeDiag().tickers, 0, "hidden pauses thawing rAF and clears poll");
+  const thawFramesAtHide = dom.win.__raxThemeDiag().frames;
+  dom.advanceNow(9999);
+  dom.advanceNow(1);
+  dom.advanceNow(1);
+  assert.equal(dom.win.__raxThemeDiag().frames, thawFramesAtHide, "融冰隐藏 10s 窗口（9999/10000/10001 边界）零出帧");
+  assert.equal(dom.rafs.size, 0, "融冰隐藏 10s 窗口无挂账 rAF");
+  assert.equal(dom.timers.size, 0, "融冰隐藏 10s 窗口无挂账定时器");
   dom.doc.visibilityState = "visible";
   dom.doc.dispatchEvent({ type: "visibilitychange" });
   assert.equal(dom.win.__raxThemeDiag().animPhase, "thawing", "foreground keeps thawing phase");
@@ -743,7 +762,14 @@ test("frostrink review regressions: fishing/skating scenes, freeze/thaw phases, 
   assert.equal(dom.win.__raxThemeDiag().animPhase, "waiting", "thaw completes to waiting");
 
   // changing settings mid-freeze must NOT jump straight to frozen
-  assert.ok(fireIdleTimers(dom, 10) >= 1);
+  /* 隐藏往返后的闲置链：elapsed 已跨阈值，包挂 50ms 精确补拍定时器（非秒级）——推进时间轴
+   * 并按「到点→syncScene→判闲置」的真实路径触发（fireIdleTimers 只认 ≥1s 挂账）。 */
+  dom.advanceNow(60);
+  let firedIdleAfterHidden = 0;
+  for (const [id, t] of [...dom.timers]) {
+    if (!t.interval) { dom.timers.delete(id); t.fn(); firedIdleAfterHidden++; }
+  }
+  assert.ok(firedIdleAfterHidden >= 1, "隐藏往返后的闲置补拍定时器在场");
   assert.equal(dom.win.__raxThemeDiag().animPhase, "freezing");
   assert.equal(inst.handle(msg("settings", {
     settings: packLoad.frostRinkDefaults({ scene: "skating", idleSeconds: 10, frostOpacity: 0.7, blurPx: 4, onlyWhenEmpty: true, pixelScale: 2, frostCracks: true, playlistMode: "legacy" }),

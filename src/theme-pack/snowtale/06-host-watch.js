@@ -1,6 +1,7 @@
 /* Event-driven invalidation for an active theme; never started for native. */
 function zuThemeCreateHostWatch(opts) {
   var doc = opts.document, win = opts.window, reader = opts.reader, roots = opts.roots, res = opts.res || null;
+  var wakes = opts.wakes || null;   /* IF-R2.0 §4a：按实例实计（rAF 登记／回调实际执行） */
   var started = false, disposed = false, focused = false, frame = null, frameEpoch = 0, mutation = null, resize = null, bindings = [], ancestry = [];
   var externalObserver = null;
   var resizeObserved = [];
@@ -83,11 +84,24 @@ function zuThemeCreateHostWatch(opts) {
      * hidden. Reading then fails the gate as unverified_view, which the coordinator treats
      * as fatal and tears the geometry down — exactly what hiding must never do. Mirror the
      * immediate path's hidden short-circuit: drop this read, keep the window marked read
-     * (the visibility mark itself already delivered the park). */
+     * (the visibility mark itself already delivered the park). R2 zero-wake: the hidden
+     * gate at mark() now revokes these timers outright, so this only guards a revoke that
+     * raced with an already-dispatched callback. */
     if (doc.visibilityState !== "visible") return;
     if (kind === "structure" || kind === "geometry") syncResizeTargets();
     try { reader.invalidate(); } catch (e) { fail(); return; }
     try { opts.onSnapshot(govTimeRead(function () { return reader.read(); })); } catch (e) { fail(); }
+  }
+  /* R2 零自唤醒（IF-R2.0 §5）：撤销全部未决延迟任务——本帧 rAF 与结构／文本／几何三个节流窗口的
+   * 定时器与票据。票据只增不回绕：已派发到事件队列、还没执行的旧回调按旧票自弃。 */
+  function revokeDeferred() {
+    frameEpoch++;
+    if (frame !== null) { try { win.cancelAnimationFrame(frame); } catch (e) { } frame = null; }
+    Object.keys(throttle).forEach(function (kind) {
+      var slot = throttle[kind];
+      if (slot.timer !== null) { try { win.clearTimeout(slot.timer); } catch (e) { } slot.timer = null; }
+      slot.ticket++;
+    });
   }
   /* Returns true when the mark was absorbed into the throttle window. */
   function throttleAbsorb(reason, kind) {
@@ -152,6 +166,16 @@ function zuThemeCreateHostWatch(opts) {
   }
   function mark(reason, structural) {
     if (!started || disposed) return;
+    /* R2 零自唤醒（03-ZERO-WAKE §4／IF-R2.0 §5）：hidden 判定先于节流入队——隐藏期间的任何标记
+     * 不再进入节流窗口（不 arm 定时器／票据）、不触发 onUnsafe、不失效、不读宿主。结构变化只记
+     * dirty（structureResyncPending，恢复后首帧补 resync），并撤销可见期遗留的未决延迟任务（票据
+     * 换代）。恢复可见由 visibility 标记走即时路径补一次全读——节流窗口未被隐藏期标记污染，读不
+     * 会被吞、也不产生隐藏期的定时器唤醒。 */
+    if (doc.visibilityState !== "visible") {
+      if (structural && reason === "structure") structureResyncPending = true;
+      revokeDeferred();
+      return;
+    }
     if (structural && reason === "structure") {
       structureResyncPending = true;   // B2：React 单次替换未必进节流窗口——rAF 读路径按标志补 resync
       if (throttleAbsorb(reason, "structure")) {
@@ -182,7 +206,9 @@ function zuThemeCreateHostWatch(opts) {
     if (frame !== null) return;
     try {
       var ticket = ++frameEpoch;
+      if (wakes) wakes.scheduled++;
       frame = win.requestAnimationFrame(function () {
+        if (wakes) wakes.fired++;
         if (ticket !== frameEpoch) return;
         frame = null;
         if (!started || disposed || doc.visibilityState !== "visible") return;

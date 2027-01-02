@@ -151,6 +151,20 @@ function zuFrostRinkCreateInstance(boot) {
   /* 帧循环：loopAlive 是「动画循环在跑」的存活标志（rAF 句柄与低频唤醒定时器二选一或并存，
    * 都由 stopLoop 统一撤账）；wakeTimer 是低频期（场景 fps < 60）唤醒下一帧的单个可取消定时器。 */
   var rafId = null, wakeTimer = null, loopAlive = false, idleTimer = null, pollTimer = null, lastTs = 0, framesDrawn = 0, sceneElapsed = 0, ambientClock = 0;
+  /* 隐藏暂停（IF-R2.0 §5，R2 稳定性专项）：hiddenPaused 是文档隐藏（或 gate 报隐藏）后的硬停
+   * 标记——pauseForHidden 第一句原子置位并换代际令牌（hiddenEpoch++），先于几何／工作区 gate／
+   * 强制绘制／异步初始化；进入隐藏清 idleTimer／wakeTimer／pollTimer 并断开 RO/MO，而
+   * visibilitychange／blur／focus 恢复监听保留（与 5s 轮询分离，不 stopObservers，否则无法恢复）。
+   * hiddenEpoch 是换代令牌：scheduleIdleCheck 挂账时记 epochAtArm，回调以 epochAtArm === hiddenEpoch
+   * 对账自弃（跨隐藏／恢复周期的陈旧唤醒不做任何场景工作）。
+   * resumeSyncEpoch/visibleEpoch 做「恢复只做一次同步」合并：恢复后紧随的 focus 不再重复醒。 */
+  var hiddenPaused = false, hiddenEpoch = 0, visibleEpoch = 0, resumeSyncEpoch = -1;
+  /* 按实例唤醒实计（IF-R2.0 §4a）：scheduled＝帧唤醒登记（rAF 或低频唤醒定时器）、fired＝帧回调
+   * 实际执行、draw＝实际绘制（冰霜层 renderFrame／场景渲染一次一帧）、layout＝强制布局读写
+   * （gate＋composer 两轮读取按一次同步计）、ipc＝主题自发 postMessage 出站尝试次数（含失败，
+   * 三包统一口径）；workerTicks／audio 恒 0＝本包无 Worker／无音频的可归属零（字段保留给
+   * 采集器统一差分，不用默认值冒充）。 */
+  var wakes = { scheduled: 0, fired: 0, draw: 0, layout: 0, workerTicks: 0, audio: 0, ipc: 0 };
   var frozen = false, thawing = false, freezeProgress = 0, thawProgress = 0, thawOrigin = null;
   var wipeActive = false, wipeProgress = 0, wipeSwapped = false;
   var currentSeed = 20261221, totalGoals = 0, hoverPt = null, freezeCycles = 0;
@@ -242,6 +256,9 @@ function zuFrostRinkCreateInstance(boot) {
     if (disposed || typeof post !== "function") return;
     var message = { __raxTheme: nonce, dir: "pkg", instance: instanceId, type: type };
     if (payload) Object.keys(payload).forEach(function (key) { message[key] = payload[key]; });
+    /* wakes.ipc 口径（IF-R2.0 §4a，W2 主代理裁定三包统一）：ipc＝主题自发 postMessage 出站尝试
+     * 次数（含失败）——post 前计数，桥死一拍不少计（A03 snowtale／A04 obsidian 同口径）。 */
+    wakes.ipc++;
     try { post(message); } catch (e) { }
   }
   function sendStatus(next, detail) {
@@ -303,7 +320,7 @@ function zuFrostRinkCreateInstance(boot) {
    * 才发一次 transferReady。IF-v2 §B.2：接收方扩到 delivery——scene 字段只可为
    * "penguins" 或 "delivery"，其余场景一律不发（有钩子也不接单）。 */
   function refreshTransferReady() {
-    if (disposed || mode !== "live" || trial || !frozen || thawing) return;
+    if (disposed || hiddenPaused || mode !== "live" || trial || !frozen || thawing) return;
     if (activeSceneKey !== "penguins" && activeSceneKey !== "delivery") return;
     if (!sceneEngine || typeof sceneEngine.transferPoint !== "function") return;
     if (transferReadySent && standbyScene === activeSceneKey) return;
@@ -523,6 +540,7 @@ function zuFrostRinkCreateInstance(boot) {
       /* 60fps 档：rAF 自然率，不需要定时器 */
       if (wakeTimer !== null) { try { window.clearTimeout(wakeTimer); } catch (e) { } wakeTimer = null; }
       rafId = window.requestAnimationFrame(tickFrame);
+      wakes.scheduled++;
       return;
     }
     /* 低频期：单个可取消定时器精确唤醒下一帧（替换固定 16ms rAF 间隔） */
@@ -531,6 +549,7 @@ function zuFrostRinkCreateInstance(boot) {
     var delay = lastTs + interval - nowMs();
     if (delay < 0) delay = 0;
     wakeTimer = window.setTimeout(function () { wakeTimer = null; tickFrame(nowMs()); }, delay);
+    wakes.scheduled++;
   }
 
   function drawOneFrame(dt) {
@@ -554,6 +573,7 @@ function zuFrostRinkCreateInstance(boot) {
     if (typeof ctx.setTransform === "function") ctx.setTransform(dpr, 0, 0, dpr, 0, 56 * dpr);
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, -56, frostLayer.canvas.width / dpr, frostLayer.canvas.height / dpr);
+    wakes.draw++;
     /* Match ZgM5id MJe: actors appear once freezeProgress >= 0.99 (or keep rendering while thawing via LJe) */
     var showActors = (freezeProgress >= 0.99 || thawing) && !!sceneEngine;
     if (!showActors) { framesDrawn++; return true; }
@@ -581,7 +601,8 @@ function zuFrostRinkCreateInstance(boot) {
    * 断点恢复）重置基准不追帧；dt 截断上限沿用 0.05s。rAF 高频唤醒只做「到点判断」，
    * 低频档由单个可取消定时器直接唤醒出帧。 */
   function tickFrame(ts) {
-    if (disposed || (!frozen && !thawing)) { stopLoop(); return; }
+    if (disposed || hiddenPaused || (!frozen && !thawing)) { stopLoop(); return; }
+    wakes.fired++;
     var interval = currentFrameIntervalMs();
     var elapsed = ts - lastTs;
     if (elapsed < interval) { scheduleFrame(); return; }  /* 未到出帧点（rAF 高频唤醒） */
@@ -601,7 +622,7 @@ function zuFrostRinkCreateInstance(boot) {
         thawing = false; thawProgress = 0; thawOrigin = null;
         wipeActive = false; wipeProgress = 0; wipeSwapped = false;
         if (frostLayer) {
-          if (typeof frostLayer.renderFrame === "function") frostLayer.renderFrame(0, 1, null);
+          if (typeof frostLayer.renderFrame === "function") { frostLayer.renderFrame(0, 1, null); wakes.draw++; }
           frostLayer.setFrozen(false);
         }
         stopLoop();
@@ -676,7 +697,7 @@ function zuFrostRinkCreateInstance(boot) {
       if (instant || freezeProgress <= 0.05) {
         thawing = false; thawProgress = 0; freezeProgress = 0; thawOrigin = null;
         if (frostLayer) {
-          if (typeof frostLayer.renderFrame === "function") frostLayer.renderFrame(0, 0, null);
+          if (typeof frostLayer.renderFrame === "function") { frostLayer.renderFrame(0, 0, null); wakes.draw++; }
           frostLayer.setFrozen(false);
         }
         stopLoop();
@@ -692,7 +713,7 @@ function zuFrostRinkCreateInstance(boot) {
     } else if (thawing && instant) {
       thawing = false; thawProgress = 0; freezeProgress = 0; thawOrigin = null;
       if (frostLayer) {
-        if (typeof frostLayer.renderFrame === "function") frostLayer.renderFrame(0, 0, null);
+        if (typeof frostLayer.renderFrame === "function") { frostLayer.renderFrame(0, 0, null); wakes.draw++; }
         frostLayer.setFrozen(false);
       }
       stopLoop();
@@ -729,6 +750,7 @@ function zuFrostRinkCreateInstance(boot) {
   }
 
   function onWinBlur() {
+    if (resumeSyncEpoch === visibleEpoch) resumeSyncEpoch = -1;  /* blur 过后 focus＝真实重聚焦，恢复合并到此为止 */
     if (disposed || !boundDock) { lastBlurredTarget = null; return; }
     try {
       var ae = document.activeElement;
@@ -738,11 +760,17 @@ function zuFrostRinkCreateInstance(boot) {
 
   function onVisibilityChange() {
     if (disposed) return;
-    syncScene(false);
+    /* 隐藏/恢复总入口（IF-R2.0 §5）：hidden → pauseForHidden（第一句原子 paused＋换代）；
+     * visible → resumeFromHidden（唯一一次同步恢复）。 */
+    if (readDocHidden()) pauseForHidden();
+    else resumeFromHidden();
   }
 
   function onWindowFocus() {
     if (disposed) return;
+    if (hiddenPaused) { resumeFromHidden(); return; }
+    /* 恢复后紧随的 focus：恢复同步已做过一次，合并不重复醒（blur 后的 focus 是真实重聚焦） */
+    if (visibleEpoch > 0 && resumeSyncEpoch === visibleEpoch) { resumeSyncEpoch = -1; return; }
     syncScene(false);  /* 重新获得焦点：立即醒一次（等待空闲的精确 deadline 不受影响） */
   }
 
@@ -800,29 +828,59 @@ function zuFrostRinkCreateInstance(boot) {
     send("firstFrame", { t: nowMs() });
   }
 
+  function readDocHidden() {
+    try { return (document.visibilityState || "visible") !== "visible"; } catch (e) { return false; }
+  }
+
+  /* 隐藏暂停（IF-R2.0 §5）：第一句原子标记 paused＋换代际令牌，先于几何／工作区 gate／
+   * 强制绘制／异步初始化。撤 rAF（stopLoop 连 wakeTimer）、延迟空闲（idleTimer）与 5s 轮询
+   * ＋RO/MO（disarmScanTimers）；visibilitychange／blur／focus 恢复监听保留——轮询与恢复
+   * 监听分离，不 stopObservers（那会导致无法恢复）。幂等：重复 hidden 事件不重复换代。 */
+  function pauseForHidden() {
+    if (hiddenPaused) return;
+    hiddenPaused = true;
+    hiddenEpoch++;
+    lastReason = "hidden";
+    stopLoop();
+    clearIdleTimer();
+    disarmScanTimers();
+  }
+
+  /* 恢复（docs/theme-packages.md §8.3）：回前台无论 elapsed 是否满 idleMs，thawing／frozen
+   * 都经唯一一次同步 syncScene 立即恢复 startLoop；visibleEpoch/resumeSyncEpoch 合并
+   * visibilitychange＋focus 双事件的重复恢复请求。 */
+  function resumeFromHidden() {
+    if (disposed || !hiddenPaused) return;
+    hiddenPaused = false;
+    hiddenEpoch++;
+    visibleEpoch++;
+    armScanTimers();
+    syncScene(false);
+    resumeSyncEpoch = visibleEpoch;
+  }
+
   function syncScene(forceFrame) {
     if (disposed || !hostLayer || !frostLayer) return;
     if (hostLayer.hasAttribute && hostLayer.hasAttribute("data-zu-theme-released")) { stopLoop(); return; }
     /* hidden 先短路 document.visibilityState 再做任何 DOM 查询（02-S2）：页面隐藏时 gate 与
-     * composer 两轮 querySelectorAll／getBoundingClientRect 全部跳过，只停循环保冰。 */
+     * composer 两轮 querySelectorAll／getBoundingClientRect 全部跳过；暂停收敛到
+     * pauseForHidden（清轮询与延迟空闲，保冰只停帧）。 */
     if (firstFrameSent) {
-      var docHidden = false;
-      try { docHidden = (document.visibilityState || "visible") !== "visible"; } catch (e) { docHidden = false; }
-      if (docHidden) {
-        /* Page moved to background: keep frozen ice intact, only pause rAF until foreground returns */
-        lastReason = "hidden";
-        stopLoop();
-        return;
-      }
+      if (readDocHidden()) { pauseForHidden(); return; }
+      if (hiddenPaused) { resumeFromHidden(); return; }  /* 陈旧暂停对账：文档已可见，走恢复链 */
     }
+    wakes.layout++;  /* 强制布局读写：下面 gate＋composer 两轮 rect/computed 读取按一次同步计 */
     var gate = zuThemeReadWorkspaceGate(document, window, env.mobile === true, env.busy);
     var ignoreCover = !firstFrameSent || trial;
     if (gate.verified && ignoreCover) { gate.covered = false; gate.modal = false; }
 
     if (!gate.verified) { lastReason = "unverified_view"; thaw("gate"); return; }
     if (gate.hidden && firstFrameSent) {
+      /* 宿主事件报隐藏（遮挡/最小化而 visibilityState 未变）：停循环保冰＋撤延迟空闲；
+       * 5s 自愈轮询保留（visibilitychange/focus 恢复链对 gate.hidden 不触发）。 */
       lastReason = "hidden";
       stopLoop();
+      clearIdleTimer();
       return;
     }
     if (gate.external === "possible_conflict" || gate.external === "unknown") { lastReason = "external_owner"; thaw("gate"); return; }
@@ -907,7 +965,7 @@ function zuFrostRinkCreateInstance(boot) {
           freezeProgress = 0;
           frozen = true;
           setRinkPhase("freezing");  /* waiting→freezing 边沿（仅 live 实例发送） */
-          if (typeof frostLayer.renderFrame === "function") frostLayer.renderFrame(freezeProgress, 0, null);
+          if (typeof frostLayer.renderFrame === "function") { frostLayer.renderFrame(freezeProgress, 0, null); wakes.draw++; }
           frostLayer.setFrozen(true);
           drawOneFrame(0);
           recordStat("freezeCount");
@@ -926,15 +984,41 @@ function zuFrostRinkCreateInstance(boot) {
 
   function scheduleIdleCheck(delayMs) {
     clearIdleTimer();
-    if (disposed || frozen || trial || suspended) return;
+    if (disposed || hiddenPaused || frozen || trial || suspended) return;
     var wait = delayMs !== undefined ? Math.max(50, Math.round(delayMs)) : (Math.max(1, Number(settings.idleSeconds) || 30) * 1000);
+    var epochAtArm = hiddenEpoch;   /* 换代令牌（IF-R2.0 §5）：挂账时刻的代际，回调时对账 */
     idleTimer = window.setTimeout(function () {
       idleTimer = null;
+      if (hiddenPaused) return;  /* 硬门：隐藏期不得做任何场景工作 */
+      if (epochAtArm !== hiddenEpoch) return;  /* 换代令牌对账：跨过隐藏／恢复周期的陈旧唤醒自弃 */
       syncScene(false);
     }, wait);
   }
 
-  function startObservers() {
+  /* 恢复监听（visibilitychange／blur／focus）：mount 起常驻到 dispose，隐藏暂停不撤——
+   * 这是「5s 轮询与恢复监听分离」的另一半（03 §3）。 */
+  function bindRestoreListeners() {
+    if (!docVisBound && typeof document.addEventListener === "function") {
+      try { document.addEventListener("visibilitychange", onVisibilityChange, false); docVisBound = true; res.add("listeners", 1); } catch (e) { }
+    }
+    if (!winBlurBound && typeof window.addEventListener === "function") {
+      try { window.addEventListener("blur", onWinBlur, false); winBlurBound = true; res.add("listeners", 1); } catch (e) { }
+    }
+    if (!winFocusBound && typeof window.addEventListener === "function") {
+      try { window.addEventListener("focus", onWindowFocus, false); winFocusBound = true; res.add("listeners", 1); } catch (e) { }
+    }
+  }
+
+  function unbindRestoreListeners() {
+    if (docVisBound) { try { document.removeEventListener("visibilitychange", onVisibilityChange, false); } catch (e) { } docVisBound = false; res.add("listeners", -1); }
+    if (winBlurBound) { try { window.removeEventListener("blur", onWinBlur, false); } catch (e) { } winBlurBound = false; res.add("listeners", -1); }
+    if (winFocusBound) { try { window.removeEventListener("focus", onWindowFocus, false); } catch (e) { } winFocusBound = false; res.add("listeners", -1); }
+  }
+
+  /* 前台扫描面（RO/MO＋5s 低频自愈轮询）：隐藏暂停撤账、恢复重挂（armScanTimers 只在
+   * 未暂停时挂账）。低频自愈（02-S2）事件唤醒优先，5s 一拍只兜底观察不到的 DOM 漂移。 */
+  function armScanTimers() {
+    if (hiddenPaused) return;
     if (typeof window.ResizeObserver === "function" && !ro) {
       try {
         ro = new window.ResizeObserver(function () { syncScene(false); });
@@ -949,31 +1033,26 @@ function zuFrostRinkCreateInstance(boot) {
         res.add("listeners", 1);
       } catch (e) { mo = null; }
     }
-    /* 低频自愈（02-S2）：全量 syncScene 不再 1Hz 常驻——事件唤醒优先（输入走 dock 捕获、
-     * resize 走 ResizeObserver、类名变化走 MutationObserver、可见性走 visibilitychange、
-     * 回焦走 focus），5s 一拍只兜底 DOM 替换这种观察不到标识的漂移。 */
     if (pollTimer === null) {
-      pollTimer = window.setInterval(function () { if (!disposed) syncScene(false); }, 5000);
+      pollTimer = window.setInterval(function () { if (!disposed && !hiddenPaused) syncScene(false); }, 5000);
       res.add("tickers", 1);
-    }
-    if (!docVisBound && typeof document.addEventListener === "function") {
-      try { document.addEventListener("visibilitychange", onVisibilityChange, false); docVisBound = true; res.add("listeners", 1); } catch (e) { }
-    }
-    if (!winBlurBound && typeof window.addEventListener === "function") {
-      try { window.addEventListener("blur", onWinBlur, false); winBlurBound = true; res.add("listeners", 1); } catch (e) { }
-    }
-    if (!winFocusBound && typeof window.addEventListener === "function") {
-      try { window.addEventListener("focus", onWindowFocus, false); winFocusBound = true; res.add("listeners", 1); } catch (e) { }
     }
   }
 
-  function stopObservers() {
+  function disarmScanTimers() {
     if (ro) { try { ro.disconnect(); } catch (e) { } ro = null; res.add("listeners", -1); }
     if (mo) { try { mo.disconnect(); } catch (e) { } mo = null; res.add("listeners", -1); }
     if (pollTimer !== null) { try { window.clearInterval(pollTimer); } catch (e) { } pollTimer = null; res.add("tickers", -1); }
-    if (docVisBound) { try { document.removeEventListener("visibilitychange", onVisibilityChange, false); } catch (e) { } docVisBound = false; res.add("listeners", -1); }
-    if (winBlurBound) { try { window.removeEventListener("blur", onWinBlur, false); } catch (e) { } winBlurBound = false; res.add("listeners", -1); }
-    if (winFocusBound) { try { window.removeEventListener("focus", onWindowFocus, false); } catch (e) { } winFocusBound = false; res.add("listeners", -1); }
+  }
+
+  function startObservers() {
+    bindRestoreListeners();
+    armScanTimers();
+  }
+
+  function stopObservers() {
+    disarmScanTimers();
+    unbindRestoreListeners();
   }
 
   function statusInfo() {
@@ -1073,7 +1152,7 @@ function zuFrostRinkCreateInstance(boot) {
         mode = "live";
         frozen = false; thawing = false; thawProgress = 0; freezeProgress = 0; thawOrigin = null;
         if (frostLayer) {
-          if (typeof frostLayer.renderFrame === "function") frostLayer.renderFrame(0, 0, null);
+          if (typeof frostLayer.renderFrame === "function") { frostLayer.renderFrame(0, 0, null); wakes.draw++; }
           frostLayer.setFrozen(false);
         }
         closeTransfer();
@@ -1113,6 +1192,10 @@ function zuFrostRinkCreateInstance(boot) {
   function onLink(data) {
     /* 载荷键集精确校验（IF-v1.1 §B：信封 4 键＋载荷键，异名/多键/少键整帧丢弃） */
     var kind = data.kind;
+    /* 隐藏期交接硬停（03 §3）：不发起（出站全停）也不推进——入站 transfer 帧（buddyTransfer
+     * 握手）整帧丢弃并发方按 2000ms 超时自 abort；恢复后 seq 未消费、协议照常。weatherSummary
+     * 是纯状态存目标值（零定时器零出站），不属唤醒面，照常消费。丢弃并入 dropped 计数。 */
+    if (hiddenPaused && kind !== "weatherSummary") { unknownMessages++; return true; }
     var wantKeys = kind === "transferAbort"
       ? ["__raxTheme", "dir", "instance", "type", "version", "generation", "seq", "source", "kind", "token", "reason"]
       : (kind === "transferPrepare" || kind === "transferCommit")
@@ -1225,7 +1308,18 @@ function zuFrostRinkCreateInstance(boot) {
         playlistSlots: playlistActive() ? playlistEntries().length : -1,
         weather: weatherTarget.scene + "|" + weatherWind.toFixed(2) + "|" + weatherTarget.light,
         dropped: unknownMessages,
-        generation: generation
+        generation: generation,
+        /* 按实例唤醒实计（IF-R2.0 §4a，自激活起累计；读取时现算快照）：采集器对区间两端取差。
+         * workerTicks/audio 恒 0＝本包无 Worker／无音频的可归属零，字段保留供统一差分。 */
+        wakes: {
+          scheduled: wakes.scheduled,
+          fired: wakes.fired,
+          draw: wakes.draw,
+          layout: wakes.layout,
+          workerTicks: wakes.workerTicks,
+          audio: wakes.audio,
+          ipc: wakes.ipc
+        }
       };
     };
     diag.__zuInstance = instanceId;

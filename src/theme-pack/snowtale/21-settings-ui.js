@@ -423,12 +423,66 @@ function zuThemeCreateSettingsUi(opts) {
     slot.removeEventListener("change", changeHandler);
     slot.removeEventListener("input", inputHandler);
   }
+  /* W3 回归（sfo-06 弹框 slot 会话级失效）：表单子树可能被宿主/Core 在隐藏期清空或整槽换新，而 Core
+   * 恢复时不重发 ui——包侧自愈：open 期间观察 slot（childList＋subtree）并挂恢复边沿；隐藏期回调只记
+   * dirty（零 DOM 工作、零定时器，IF-R2.0 §5 零自唤醒），恢复可见（或可见期被清）恰触发一次 onFormLost
+   * 受控重建。观察器不撤销、恢复即重臂（slotDirty 复位，从干净态继续盯）；不用恢复后轮询。 */
+  var slotWatcher = null, slotDirty = false, visibilityBound = null;
+  function ownerDoc() {
+    try { return slot.ownerDocument || (typeof document !== "undefined" ? document : null); } catch (e) { return null; }
+  }
+  function formIntact() {
+    try { return slot.isConnected === true && !!slot.querySelector(".zu-theme-form"); } catch (e) { return false; }
+  }
+  function formLost() {
+    if (!opened || typeof opts.onFormLost !== "function") return;
+    try { opts.onFormLost(); } catch (e) { }
+  }
+  function onVisibleEdge() {
+    if (!opened) return;
+    var d = ownerDoc();
+    if (!d || d.visibilityState !== "visible") return;
+    if (!slotDirty && formIntact()) return;
+    slotDirty = false;   /* 重臂：消费掉隐藏期记账，继续盯后续循环 */
+    if (!formIntact()) formLost();
+  }
+  function onSlotMutation() {
+    if (!opened) return;
+    var d = ownerDoc();
+    if (!d || d.visibilityState !== "visible") { slotDirty = true; return; }   /* 隐藏期零 DOM 工作 */
+    if (!formIntact()) formLost();
+  }
+  function bindWatchers() {
+    var d = ownerDoc();
+    if (d && typeof d.addEventListener === "function" && !visibilityBound) {
+      try { d.addEventListener("visibilitychange", onVisibleEdge, false); visibilityBound = d; } catch (e) { }
+    }
+    if (!slotWatcher && typeof window !== "undefined" && typeof window.MutationObserver === "function") {
+      try { slotWatcher = new window.MutationObserver(onSlotMutation); slotWatcher.observe(slot, { childList: true, subtree: true }); } catch (e) { slotWatcher = null; }
+    }
+    slotDirty = false;
+  }
+  function unbindWatchers() {
+    if (visibilityBound) { var d = visibilityBound; visibilityBound = null; try { d.removeEventListener("visibilitychange", onVisibleEdge, false); } catch (e) { } }
+    if (slotWatcher) { try { slotWatcher.disconnect(); } catch (e) { } slotWatcher = null; }
+    slotDirty = false;
+  }
+  /* 受控重绘：子树被清而弹框仍开着时按当前草稿原样重建一次 DOM。不重置 draft／quality／stats／
+   * activePreset（那是 open 的载荷语义，会丢用户未保存改动）；确认态随子树一并复位（§8.3 口径）。 */
+  function repaint() {
+    if (!opened || !draft) return false;
+    try { slot.innerHTML = zuThemeSettingsHtml(L); } catch (e) { return false; }
+    pendingConfirm = false;
+    paintPreviews();
+    sync();
+    return true;
+  }
   function open(payload) {
     draft = payload && payload.settings && contract.validateSettings(payload.settings) ? copy(payload.settings) : contract.defaults();
     quality = payload && payload.runtime && payload.runtime.quality ? payload.runtime.quality : "adaptive";
     stats = payload && payload.stats ? payload.stats : null;
     activePreset = null;
-    if (!opened) { opened = true; bind(); }
+    if (!opened) { opened = true; bind(); bindWatchers(); }
     slot.innerHTML = zuThemeSettingsHtml(L);
     paintPreviews();
     sync();
@@ -436,9 +490,10 @@ function zuThemeCreateSettingsUi(opts) {
   }
   function close() {
     if (opened) unbind();
+    unbindWatchers();
     opened = false; draft = null; stats = null; pendingConfirm = false; activePreset = null;
     try { slot.innerHTML = ""; } catch (e) { }
   }
-  return { open: open, close: close, refresh: function (payload) { return open(payload); }, sync: sync,
+  return { open: open, close: close, refresh: function (payload) { return open(payload); }, sync: sync, repaint: repaint,
     stats: function (view) { stats = view; renderStats(); } };
 }
