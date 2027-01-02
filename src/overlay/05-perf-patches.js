@@ -726,6 +726,19 @@ function zuPatchFrameFresh() {
   } catch (e) { return false; }
 }
 
+/* adaptive 的状态行随帧样本新鲜度自愈（2027-01-01 真机）：生效点在 throttle 包装里按通知现算（zuPatchAdaptiveFloor
+ * 每次读样本新鲜度），状态行却只在 zuPatchSync 里写——而同步拍只在配置签名变化 / store 换代 / store 晚到重试时才跑。
+ * 层是在帧样本过期时装上的（显示器休眠期间热重载、观测重开），醒来后帧照常到达，状态行却一直停在
+ * deferred(frame-obs-unavailable)，直到下一次配置变化或切会话；反过来窗口转后台后样本过期，「已生效」也不回落。
+ * 这里记下上一次给 adaptive 写状态时样本是否新鲜；对账拍与帧入口发现「请求了 adaptive、依赖齐全、新鲜度变了」
+ * 就强制再跑一次 zuPatchSync（每次翻转至多一次，稳定时每拍只多一次样本读取）。 */
+var ZU_PATCH_ADAPT_FRESH_SEEN = null;   /* null = 上一次同步没给 adaptive 写「已生效 / 帧观测不可用」这两种状态 */
+function zuPatchAdaptiveStatusStale() {
+  if (ZU_PATCH_ADAPT_FRESH_SEEN === null) return false;
+  try { if (!zuPatchWants("adaptive")) return false; } catch (e) { return false; }
+  return zuPatchFrameFresh() !== ZU_PATCH_ADAPT_FRESH_SEEN;
+}
+
 function zuPatchAdaptiveFloor() {
   try {
     if (!zuPatchFrameFresh()) return 0;   // 过期样本不抬下限：观测停更后回落基础窗口，不沿用旧 P95
@@ -1515,6 +1528,7 @@ function zuPatchSync() {
    * （任何 early return 路径之前执行）。 */
   zuPatchRootAttr("cv", false);
   zuPatchRootAttr("mask", false);
+  ZU_PATCH_ADAPT_FRESH_SEEN = null;   /* 早退路径（stale / 移动模式 / 总开关关 / 外部冲突）把 adaptive 一并撤掉：不再为它核对帧样本 */
   if (stale()) { zuPatchTeardownAll("stale"); return; }
   try { if (window.__zusageMobileMode === true) { zuPatchTeardownAll("mobile-mode"); return; } } catch (eM) { }
   zuPatchBoot();
@@ -1570,8 +1584,8 @@ function zuPatchSync() {
   if (zuPatchWants("adaptive")) {
     if (!zuPatchDirectGate("adaptive")) { /* unverified：生效点只认 applied，状态即运行态 */ }
     else if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("adaptive", "deferred", "needs-throttle");
-    else if (!zuPatchFrameFresh()) zuPatchStatusState("adaptive", "deferred", "frame-obs-unavailable");
-    else zuPatchStatusState("adaptive", "applied", "");
+    else if (!zuPatchFrameFresh()) { ZU_PATCH_ADAPT_FRESH_SEEN = false; zuPatchStatusState("adaptive", "deferred", "frame-obs-unavailable"); }
+    else { ZU_PATCH_ADAPT_FRESH_SEEN = true; zuPatchStatusState("adaptive", "applied", ""); }
   } else {
     zuPatchStatusState("adaptive", "off", "");
   }

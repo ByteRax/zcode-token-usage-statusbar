@@ -157,7 +157,11 @@
     if (sig === zuRcBootSig) {
       var storeDirty = false;
       try { storeDirty = typeof zuPatchTakeStoreDirty === "function" ? !!zuPatchTakeStoreDirty() : false; } catch (eDirty) { storeDirty = false; }
-      if (!storeDirty && !genChanged) return;
+      /* adaptive 的状态行要跟上帧样本新鲜度（样本过期时装的层，醒来后自己对账回 applied；转后台后回落）：
+         只在请求了 adaptive 且上一次同步写过它的「已生效 / 帧观测不可用」时才读一次样本，稳定时不触发同步 */
+      var adaptiveStale = false;
+      try { adaptiveStale = typeof zuPatchAdaptiveStatusStale === "function" && zuPatchAdaptiveStatusStale() === true; } catch (eAd) { adaptiveStale = false; }
+      if (!storeDirty && !genChanged && !adaptiveStale) return;
     }
     zuRcBootSig = sig;
     if (typeof zuPerfSync === "function") { try { zuPerfSync(); } catch (e) { FATAL.perfSyncErr = String((e && e.message) || e); } }

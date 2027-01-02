@@ -21349,6 +21349,19 @@ function zuPatchFrameFresh() {
   } catch (e) { return false; }
 }
 
+
+
+
+
+
+
+var ZU_PATCH_ADAPT_FRESH_SEEN = null;    
+function zuPatchAdaptiveStatusStale() {
+  if (ZU_PATCH_ADAPT_FRESH_SEEN === null) return false;
+  try { if (!zuPatchWants("adaptive")) return false; } catch (e) { return false; }
+  return zuPatchFrameFresh() !== ZU_PATCH_ADAPT_FRESH_SEEN;
+}
+
 function zuPatchAdaptiveFloor() {
   try {
     if (!zuPatchFrameFresh()) return 0;   
@@ -22138,6 +22151,7 @@ function zuPatchSync() {
 
   zuPatchRootAttr("cv", false);
   zuPatchRootAttr("mask", false);
+  ZU_PATCH_ADAPT_FRESH_SEEN = null;    
   if (stale()) { zuPatchTeardownAll("stale"); return; }
   try { if (window.__zusageMobileMode === true) { zuPatchTeardownAll("mobile-mode"); return; } } catch (eM) { }
   zuPatchBoot();
@@ -22193,8 +22207,8 @@ function zuPatchSync() {
   if (zuPatchWants("adaptive")) {
     if (!zuPatchDirectGate("adaptive")) {   }
     else if (zuPatchAppliedState("throttle") !== "applied") zuPatchStatusState("adaptive", "deferred", "needs-throttle");
-    else if (!zuPatchFrameFresh()) zuPatchStatusState("adaptive", "deferred", "frame-obs-unavailable");
-    else zuPatchStatusState("adaptive", "applied", "");
+    else if (!zuPatchFrameFresh()) { ZU_PATCH_ADAPT_FRESH_SEEN = false; zuPatchStatusState("adaptive", "deferred", "frame-obs-unavailable"); }
+    else { ZU_PATCH_ADAPT_FRESH_SEEN = true; zuPatchStatusState("adaptive", "applied", ""); }
   } else {
     zuPatchStatusState("adaptive", "off", "");
   }
@@ -60354,7 +60368,11 @@ function zuRcTopMenuKey(e) {
     if (sig === zuRcBootSig) {
       var storeDirty = false;
       try { storeDirty = typeof zuPatchTakeStoreDirty === "function" ? !!zuPatchTakeStoreDirty() : false; } catch (eDirty) { storeDirty = false; }
-      if (!storeDirty && !genChanged) return;
+      
+
+      var adaptiveStale = false;
+      try { adaptiveStale = typeof zuPatchAdaptiveStatusStale === "function" && zuPatchAdaptiveStatusStale() === true; } catch (eAd) { adaptiveStale = false; }
+      if (!storeDirty && !genChanged && !adaptiveStale) return;
     }
     zuRcBootSig = sig;
     if (typeof zuPerfSync === "function") { try { zuPerfSync(); } catch (e) { FATAL.perfSyncErr = String((e && e.message) || e); } }
@@ -69606,7 +69624,8 @@ var ZU_THEME_THUMBNAILS = { snowtale: ZU_THEME_THUMBNAIL_SNOWTALE, frostrink: ZU
 
   function spawnInstance(pid, slot) {
     var visInterval = typeof createVisibleInterval === "function" ? createVisibleInterval : setInterval;   
-    var VERSION = "v924";   // v923 old → v924 new（⚙ 主题「自定义配置」保存失败不再复活已作废的草稿：点「应用」后回执还在途时还原／关弹框／换主题，或已改出新值、又点了一次「应用」——失败的回执不再把旧草稿放回来，此后点 ✕ 不会落盘已丢弃的改动，也不会把旧主题的草稿写进新主题的弹框；上下文没变时照旧保留草稿供「应用」重试；状态条布局与交互不变）
+    var VERSION = "v925";   // v924 old → v925 new（卡顿自适应节流的状态行随帧样本新鲜度自愈：显示器休眠期间装上的层在醒来后自己对账回已生效，窗口转后台后回落到等待依赖，此前要等下一次改配置或切会话才重评；稳定时每拍只多读一次帧样本；节流下限本身一直是按通知现算的，行为不变；状态条布局与交互不变）
+    
     
     
     

@@ -2700,3 +2700,55 @@ test('probe 零副作用：目标引用/documentElement 属性/监听/observer/�
   // store.subscribe 等目标引用逐一相等（=== 级断言）
   assert.deepEqual(refs().map((r, i) => r === beforeRefs[i]), [true, true, true, true, true], '五个目标引用逐一相等');
 });
+
+test('adaptive 状态随帧样本新鲜度自愈：样本过期时装的层在帧恢复后自己对账回 applied，窗口转后台后回落到 deferred；稳定时不重跑同步', () => {
+  /* 2027-01-01 真机：显示器休眠期间装层（含热重载）时 adaptive 写下 deferred(frame-obs-unavailable)，醒来后帧照常
+     到达，状态行却一直停在「等待依赖」直到下一次配置变化或切会话——生效点在 throttle 包装里按通知现算，行为没断，
+     断的是状态行：同步拍只在配置签名变化 / store 换代时才重评。 */
+  const store = makeStore({ rows: [] });
+  const origSub = store.subscribe;
+  const env = makeEnv({ store, pane: makePane(store), bootParts: ['05-resmon-zz-boot.js'] });
+  env.cfg.thresholds = { warnMs: 50, badMs: 100 };   // 门面签名读取 thresholds
+  const boot = env.sb.window.__zuBootTest;
+  env.cfg.patches.throttle = true;
+  env.cfg.patches.adaptive = true;
+  env.sample = { sampledAt: Date.now() - 31000, values: { p95: 40 } };   // 帧样本过期（显示器休眠期装层）
+  boot.syncModules();
+  assert.equal(statusOf(env, 'throttle').appliedState, 'applied');
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'deferred');
+  assert.equal(statusOf(env, 'adaptive').reason, 'frame-obs-unavailable');
+  // 帧恢复、样本重新新鲜：不改配置、不切会话，只走帧入口
+  env.sample = { sampledAt: Date.now(), values: { p95: 40 } };
+  boot.syncModules();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'applied', '帧恢复后自己回到 applied（修前停在 deferred）');
+  const wrapped = store.subscribe;
+  assert.equal(wrapped, wrapped, 'sanity');
+  // 稳定后不每拍重跑 zuPatchSync：每拍只做一次新鲜度核对，状态表与包装引用都不动
+  let reads = 0;
+  env.sb.zuRcStoreSample = () => { reads++; return env.sample; };
+  boot.tick();
+  assert.equal(reads, 1, '稳定后每拍只读一次帧样本（不重跑同步）');
+  const st0 = JSON.stringify(env.f.status());
+  boot.tick(); boot.syncModules();
+  assert.equal(JSON.stringify(env.f.status()), st0, '状态表不抖动');
+  assert.equal(store.subscribe, wrapped, 'throttle 包装引用不因状态重评而更换');
+  // 窗口转后台：样本过期 → 状态行回落（与包装里现算的下限一致）
+  env.sample = { sampledAt: Date.now() - 31000, values: { p95: 40 } };
+  boot.tick();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'deferred');
+  assert.equal(statusOf(env, 'adaptive').reason, 'frame-obs-unavailable');
+  assert.equal(store.subscribe, wrapped, '只是状态行回落，包装层不动');
+  // 再回前台 → applied
+  env.sample = { sampledAt: Date.now(), values: { p95: 40 } };
+  boot.tick();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'applied');
+  assert.equal(store.subscribe, wrapped);
+  // 关掉 adaptive 之后不再为它读帧样本
+  env.cfg.patches.adaptive = false;
+  boot.syncModules();
+  assert.equal(statusOf(env, 'adaptive').appliedState, 'off');
+  reads = 0;
+  boot.tick();
+  assert.equal(reads, 0, '未请求 adaptive 的拍不读帧样本');
+  assert.notEqual(store.subscribe, origSub);
+});
