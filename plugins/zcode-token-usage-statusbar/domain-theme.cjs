@@ -1280,24 +1280,29 @@
    return plain(cfg) ? cfg : null;
   } catch (e) { return null; }
  }
+ 
+
+ function devLocalPaths(themeId, cfg) {
+  const repo = cfg && typeof cfg[themeId] === "string" ? cfg[themeId] : "";
+  if (!repo || !path.isAbsolute(repo)) return null;
+  const p = { repo, dir: path.join(repo, "src", "theme-pack", themeId), ext: path.join(repo, "src", "overlay", "05-theme-external.js") };
+  p.cfg = path.join(p.dir, "01-config.js");
+  return fs.existsSync(p.dir) && fs.existsSync(p.ext) ? p : null;
+ }
  function devLocalEntry(themeId, version, cat) {
   try {
-   const cfg = devLocalCfg();
-   const repo = cfg && typeof cfg[themeId] === "string" ? cfg[themeId] : "";
-   if (!repo || !path.isAbsolute(repo)) return null;
-   const dir = path.join(repo, "src", "theme-pack", themeId);
-   const ext = path.join(repo, "src", "overlay", "05-theme-external.js");
-   if (!fs.existsSync(dir) || !fs.existsSync(ext)) return null;
-   const parts = [fs.readFileSync(ext, "utf8")];
-   for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".js")).sort()) parts.push(fs.readFileSync(path.join(dir, f), "utf8"));
+   const p = devLocalPaths(themeId, devLocalCfg());
+   if (!p) return null;
+   const parts = [fs.readFileSync(p.ext, "utf8")];
+   for (const f of fs.readdirSync(p.dir).filter((n) => n.endsWith(".js")).sort()) parts.push(fs.readFileSync(path.join(p.dir, f), "utf8"));
    let body = parts.join("\n").replace(/^var PKG_VERSION = "[^"]+";$/m, 'var PKG_VERSION = "' + version + '";');
    
 
-   for (const p of (cat && Array.isArray(cat.packages) ? cat.packages : [])) {
-    if (!p || typeof p.id !== "string" || p.id === themeId || typeof p.version !== "string" || !/^[0-9A-Za-z._-]+$/.test(p.id)) continue;
-    body = body.replace(new RegExp('__raxRequire\\("' + p.id + '@[^"]*"\\)', "g"), '__raxRequire("' + p.id + "@" + p.version + '")');
+   for (const p2 of (cat && Array.isArray(cat.packages) ? cat.packages : [])) {
+    if (!p2 || typeof p2.id !== "string" || p2.id === themeId || typeof p2.version !== "string" || !/^[0-9A-Za-z._-]+$/.test(p2.id)) continue;
+    body = body.replace(new RegExp('__raxRequire\\("' + p2.id + '@[^"]*"\\)', "g"), '__raxRequire("' + p2.id + "@" + p2.version + '")');
    }
-   LOG("theme dev-local override:", themeId + "@" + version, dir);
+   LOG("theme dev-local override:", themeId + "@" + version, p.dir);
    return "(function (__raxRequire, __raxExports) {\n\"use strict\";\n" + body + "\n})";
   } catch (e) { return null; }
  }
@@ -1305,20 +1310,79 @@
 
 
 
+ const DEV_SPEC_FN = /function (zu[A-Za-z0-9]*SettingsSpec)\s*\(/g;
+ const devSchemas = new Map();   
+ const devLocalSig = (p) => { try { const st = fs.statSync(p.cfg); return st.isFile() ? st.mtimeMs + ":" + st.size : null; } catch (e) { return null; } };   
+ const devSchemaJson = (text) => { try { const obj = parseThemeJson(text, 65536); return TC.validateSchemaAsset(obj) ? obj : null; } catch (e) { return null; } };
+ 
+
+
+ function warmDevSchemas(wc) {
+  const cfg = wc ? devLocalCfg() : null;
+  if (!cfg) return null;
+  const jobs = [];
+  for (const themeId of Object.keys(cfg)) {
+   const p = tidOk(themeId) ? devLocalPaths(themeId, cfg) : null, sig = p ? devLocalSig(p) : null;
+   if (!sig) { devSchemas.delete(themeId); continue; }
+   const cur = devSchemas.get(themeId);
+   if (cur && cur.sig === sig && (cur.schema || now() - cur.at < 2000)) continue;
+   const st = { sig, schema: null, at: now() };
+   devSchemas.set(themeId, st);
+   jobs.push(devSchemaFetch(wc, themeId, p, st));
+  }
+  for (const t of Array.from(devSchemas.keys())) if (typeof cfg[t] !== "string") devSchemas.delete(t);   
+  return jobs.length ? Promise.all(jobs) : null;
+ }
+ function devSchemaFetch(wc, themeId, p, st) {
+  return new Promise((resolve) => {
+   let src, fn;
+   try {
+    src = fs.readFileSync(p.cfg, "utf8");
+    const fns = new Set();
+    let m; DEV_SPEC_FN.lastIndex = 0;
+    while ((m = DEV_SPEC_FN.exec(src))) fns.add(m[1]);
+    if (fns.size !== 1 || src.length > 262144) throw new Error("spec fn");
+    fn = Array.from(fns)[0];
+   } catch (e) { resolve(null); return; }
+   let timer = null, done = false;
+   const fin = () => { if (done) return; done = true; if (timer !== null) clearTimeout(timer); };
+   timer = opTimeout(() => { fin(); resolve(null); }, 250);
+   Promise.resolve().then(() => themeExec(wc, "(function(){" + src + "\n;return JSON.stringify(" + fn + "());})()", "zusage-theme-devschema-" + themeId))
+    .then((res) => { const obj = res && res.ok && str(res.result) ? devSchemaJson(res.result) : null; if (obj) st.schema = obj; fin(); resolve(obj); }, () => { fin(); resolve(null); });
+  }).then((obj) => { if (!obj && !st.schema) LOG("theme dev-local schema unavailable (using installed schema):", themeId); return obj; });
+ }
+ 
+
+ function devSchemaFor(themeId, got) {
+  const cfg = devLocalCfg(), p = cfg ? devLocalPaths(themeId, cfg) : null, st = p ? devSchemas.get(themeId) : null;
+  if (!st || !st.schema || st.sig !== devLocalSig(p)) return null;
+  const v = got && got.ok && plain(got.doc.settings[themeId]) ? got.doc.settings[themeId] : st.schema.defaults;
+  if (!MIG) return typeof TC.validateSettings === "function" && TC.validateSettings(st.schema, v) === true ? st.schema : null;
+  const r = TC.migrateSettings(st.schema, v);
+  return r && r.ok && !r.incompatible ? st.schema : null;
+ }
+ 
+
+
+
 
  const bootChains = new Map(), bootGen = new Map();   
- function bootScript(lock, cat, theme, lang, tokens, instance, nonce, bufs) {
+ function bootScript(lock, cat, theme, lang, tokens, instance, nonce, bufs, devSch) {
  const boot = { instance, nonce, themeId: lock.themeId, version: lock.version, lockDigest: lock.digest, lang: lang === "en" ? "en" : "zh", tokens };
  const L = ["(function(){", "var BOOT=window.__raxBoot;",
  "if(!BOOT||!/^[0-9a-f]{32}$/.test(String(BOOT.instance))||!/^[0-9a-f]{32}$/.test(String(BOOT.nonce)))throw new Error('rax theme: boot missing');",   
  "var M=Object.create(null);",
  "function __raxRequire(k){var m=M[k];if(!m)throw new Error('rax theme: missing package '+k);return m;}",
  "function __raxRegister(k,f){var e={};f(__raxRequire,e);M[k]=Object.freeze(e);}", "var ENTRY=" + JSON.stringify(theme.entry) + ";"];
+ const devOn = !!devLocalPaths(lock.themeId, devLocalCfg());   
  for (const key of topo(cat, theme)) {
- const p = cat.packages.find((x) => keyOf(x) === key);
- const devSrc = key === theme.entry ? devLocalEntry(lock.themeId, lock.version, cat) : null;
- const verified = bufs && bufs.get(p.rawSha256);
- L.push("__raxRegister(" + JSON.stringify(key) + "," + (devSrc || (verified || fs.readFileSync(oP(p.rawSha256))).toString("utf8")) + ");");
+  const p = cat.packages.find((x) => keyOf(x) === key);
+  const devSrc = devOn && key === theme.entry ? devLocalEntry(lock.themeId, lock.version, cat) : null;
+  
+
+  const devSchP = devSch && p && p.id === lock.themeId + ".schema" ? devSch : null;
+  const verified = bufs && bufs.get(p.rawSha256);
+  L.push("__raxRegister(" + JSON.stringify(key) + "," + (devSrc || (devSchP ? SCHEMA_SHELL + JSON.stringify(devSchP) + ";\n})\n" : null) || (verified || fs.readFileSync(oP(p.rawSha256))).toString("utf8")) + ");");
  }
  L.push("var p=__raxRequire(ENTRY).pkg;", "if(!p||typeof p.activate!=='function')throw new Error('rax theme: entry missing pkg.activate');",
  "var inst=p.activate({instance:BOOT.instance,nonce:BOOT.nonce,themeId:BOOT.themeId,version:BOOT.version,lockDigest:BOOT.lockDigest,lang:BOOT.lang,tokens:BOOT.tokens,post:function(m){window.postMessage(m,'*');}});",
@@ -1327,7 +1391,9 @@
  }
   
  async function deliver(wc, lock, v, lang, tokens, instance, nonce, label, gate) {
- const b = bootScript(lock, v.cat, v.theme, lang, tokens, instance, nonce, v.bufs), key = wc && wc.id, gen = bootGen.get(key) || 0;
+  
+ const devSch = devLocalPaths(lock.themeId, devLocalCfg()) ? devSchemaFor(lock.themeId, getDoc()) : null;
+ const b = bootScript(lock, v.cat, v.theme, lang, tokens, instance, nonce, v.bufs, devSch), key = wc && wc.id, gen = bootGen.get(key) || 0;
  const moved = () => (bootGen.get(key) || 0) !== gen;
  const prev = bootChains.get(key) || Promise.resolve();
  const next = prev.then(async () => {
@@ -1408,8 +1474,10 @@
  function trialSettings(op, doc) {
  const cur = doc.ok && plain(doc.doc.settings[op.themeId]) ? doc.doc.settings[op.themeId] : null;
  const entry = op.lock && Array.isArray(op.lock.packages) ? op.lock.packages.find((p) => p.id === op.themeId + ".schema") : null;
- let schema = null;
- if (entry) { try { const b = op.bufs ? op.bufs.get(entry.rawSha256) : null; schema = schemaOf((b || fs.readFileSync(oP(entry.rawSha256))).toString("utf8")); } catch (e) {} }   
+ 
+
+ let schema = devSchemaFor(op.themeId, doc);
+ if (!schema && entry) { try { const b = op.bufs ? op.bufs.get(entry.rawSha256) : null; schema = schemaOf((b || fs.readFileSync(oP(entry.rawSha256))).toString("utf8")); } catch (e) {} }   
  
 
  if (!schema) return { ok: true, value: (schemas()[op.themeId] || {}).defaults || {} };
@@ -1454,7 +1522,9 @@
   
  const keepScan = (sc) => { schScan = sc; Promise.resolve().then(() => { if (schScan === sc) schScan = null; }); return sc; };
  function schemas() {
- const got = rawDoc(), key = (got.ok ? got.doc.revision + ":" + allDocLocks(got.doc).map((l) => l.digest).sort().join(",") : "!") + "|" + ls("locks").filter((n) => /^[0-9a-f]{64}\.json$/.test(n)).sort().join(",");
+  
+ const devKeyOf = () => { const cfg = devLocalCfg(); if (!cfg) return ""; return Object.keys(cfg).sort().map((t) => { const p = tidOk(t) ? devLocalPaths(t, cfg) : null, st = p ? devSchemas.get(t) : null; return t + (p ? ":" + devLocalSig(p) + (st && st.schema ? "+" : "-") : ""); }).join(","); };
+ const got = rawDoc(), key = (got.ok ? got.doc.revision + ":" + allDocLocks(got.doc).map((l) => l.digest).sort().join(",") : "!") + "|" + ls("locks").filter((n) => /^[0-9a-f]{64}\.json$/.test(n)).sort().join(",") + "|" + devKeyOf();
  if (key === schKey && schCache) return schCache;
  const out = {}, seen = new Set(), take = (lock) => {
  if (!lock || seen.has(lock.themeId)) return;
@@ -1468,7 +1538,7 @@
    if (devCfg && typeof devCfg[lock.themeId] === "string" && lock.themeId === "frostrink" && obj.fields && obj.fields.scene) {
     obj.fields.scene.values = ["hockey", "fishing", "kite", "skating", "curling", "penguins", "random"];
    }
-   out[lock.themeId] = obj;
+   out[lock.themeId] = devSchemaFor(lock.themeId, got) || obj;   
   }
  } catch (e) {}
  };
@@ -1998,6 +2068,8 @@
  let result;
  try {
  healthSync(false);   
+ { let warm = null; if (wc && !draining) { try { warm = warmDevSchemas(wc); } catch (e) {} }   
+ if (warm) { try { await warm; } catch (e) {} } }
  const fn = plain(req) && str(req.action) ? ACT[req.action] : null;
  result = fn ? await fn(req, wc) : invalid();
  } catch (e) {

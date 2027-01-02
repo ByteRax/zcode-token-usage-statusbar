@@ -5,6 +5,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const vm = require("node:vm");
+const fs = require("node:fs"), path = require("node:path");
 const { createTimers, createMemFs, createTransport, createCatalogFixture, createFakeStore,
   makeWindow, loadThemeDomain, clone, realTokensPayload, tokenNodes, schemaPackage, SCHEMA_OBJ } = require("./helpers/theme-fixtures.cjs");
 
@@ -12,7 +13,7 @@ const ASSETS = "/fixture/home/raxbox-theme/assets";
 const SNOW_PKGS = ["pixi@8.23.0", "fx@1.0.1", "snowtale@1.0.1", "snowtale.schema@1.0.0"];
 const TOKENS = { scene: { "s-bg": "#fff" }, color: {} };
 
-function setup({ deps = {}, fail } = {}) {
+function setup({ deps = {}, fail, services: extra = {} } = {}) {
   const timers = createTimers();
   const memfs = createMemFs(timers);
   const fx = createCatalogFixture();
@@ -20,7 +21,7 @@ function setup({ deps = {}, fail } = {}) {
   const transport = createTransport(timers);
   const store = createFakeStore({ fail });
   const h = loadThemeDomain({ deps: Object.assign({ themeStore: store, transport,
-    themeTrust: { configured: true, trust: clone(fx.trust) } }, deps), services: { fs: memfs, timers } });
+    themeTrust: { configured: true, trust: clone(fx.trust) } }, deps), services: Object.assign({ fs: memfs, timers }, extra) });
   const wc = makeWindow(1);
   const install = async () => {
     transport.push({ body: built.bytes });
@@ -297,6 +298,200 @@ test("dev-local 直连：入口包换成工作树源、版本改写为锁版本�
   assert.ok(boot.includes('__raxRequire("snowtale.schema@1.0.0")'), "依赖行对齐到锁清单里的已装版本（工作树写的是 9.9.9）");
   assert.ok(boot.includes('__raxRequire("pixi@8.23.0")') && boot.includes('__raxRequire("other.schema@1.0.0")'), "不在清单里的依赖行原样保留");
   assert.ok(!boot.includes("9.9.9"), "前移过的版本号不残留");
+});
+
+/* dev-local 连 schema 一起取源：夹具——会迁移的存储（get(schemas)／migrate(schemas) 按契约 migrateSettings 走一遍，
+ * 与真 store 的 settingsPass 同义）＋ 按标签分流的 themeExec（devschema 标签＝在 node vm 里真求值，模拟隔离世界）。 */
+const SPEC_21 = { weatherScene: { type: "enum", values: ["legacy", "natural", "storm"] },
+  buddyAutonomy: { type: "enum", values: ["legacy", "quiet"] }, snowDetail: { type: "enum", values: ["legacy", "rich"] } };
+const DEF_21 = { weatherScene: "natural", buddyAutonomy: "quiet", snowDetail: "rich" };   // 源码 defaults：与迁移表哨兵 legacy 不同，才分得清「取哨兵」还是「取缺省」
+function devLocalSetup(spec, { migrate = true, hang = false } = {}) {
+  void spec;
+  const scripts = [], warm = [], pending = [];
+  const contract = require("../theme-contract.cjs").zuThemeContract();   // 真契约的迁移表（夹具装载的 fakeContract 与之同源）
+  const base = createFakeStore();
+  const pass = (doc, schemas) => {
+    const settings = clone(doc.settings);
+    let changed = false;
+    for (const key of Object.keys(settings)) {
+      const s = schemas && schemas[key];
+      if (!s) continue;
+      const r = contract.migrateSettings(s, settings[key]);
+      if (!r.ok) return { failed: key };
+      if (r.changed) { settings[key] = r.value; changed = true; }
+    }
+    return { changed, settings };
+  };
+  const store = Object.assign(Object.create(base), migrate ? {   // 原型链挂着 base：doc getter 与 calls 取的是同一份状态
+    get(schemas) {
+      const r = base.get();
+      if (!r.ok || !schemas) return r;
+      const p = pass(r.doc, schemas);
+      if (p.failed) return { ok: false, error: "corrupt_config" };
+      if (!p.changed) return r;
+      const next = clone(r.doc);
+      next.settings = p.settings;
+      next.revision++;
+      return { ok: true, doc: next, migrated: true };
+    },
+    async migrate(schemas) {
+      const r = this.get(schemas);
+      if (!r.ok) return r;
+      if (!r.migrated) return { ok: true, changed: false, doc: r.doc };
+      return base.apply({ protocol: 1, expectedRevision: base.doc.revision,
+        candidate: { activeThemeIds: base.doc.activeThemeIds, runtime: base.doc.runtime, settings: r.doc.settings } }, { schemas });
+    },
+  } : {});
+  /* 域内退避按 Date.now() 计：冻结域时钟，断言不依赖真机快慢 */
+  const at = Date.now();   // 钉在夹具清单签发的同一时刻（清单有效期按真实 now 生成）
+  const Clock = class extends Date { constructor(...a) { if (a.length === 0) super(at); else super(...a); } static now() { return at; } };
+  const s = setup({ services: { Date: Clock }, deps: { themeStore: store, themeExec: async (_wc, code, label) => {
+    if (String(label).indexOf("zusage-theme-devschema") === 0) {
+      warm.push(String(code));
+      if (hang) return new Promise((resolve) => pending.push(() => resolve({ ok: true, result: vm.runInNewContext(String(code)) })));   // 隔离世界迟迟不回
+      try { return { ok: true, result: vm.runInNewContext(String(code)) }; } catch (e) { return { ok: false, error: "compile_failed" }; }
+    }
+    scripts.push(String(code));
+    return { ok: true, result: "r" };
+  } } });
+  /* 夹具的 readFileSync 不认编码参数（恒返回 Buffer）；按真实 fs 语义补上 "utf8"。 */
+  const readFileSync = s.memfs.readFileSync.bind(s.memfs);
+  s.memfs.readFileSync = (p, enc) => (enc === "utf8" ? readFileSync(p).toString("utf8") : readFileSync(p));
+  const CFG = "/dev/repo/src/theme-pack/snowtale/01-config.js";
+  const configOf = (schema) => "/* worktree config */\nfunction zuSnowSettingsSpec() {\n  return " + JSON.stringify(schema) + ";\n}\n";
+  const map = (configSource) => {
+    s.memfs.writeFileSync("/dev/repo/src/overlay/05-theme-external.js", "/* ext */\n");
+    s.memfs.writeFileSync("/dev/repo/src/theme-pack/snowtale/90-entry.js",
+      'var PKG_VERSION = "9.9.9";\nvar S = __raxRequire("snowtale.schema@9.9.9").schema;\n');
+    s.memfs.writeFileSync(CFG, configSource);
+    s.memfs.setMtime(CFG, s.timers.now + 1000);
+    s.memfs.writeFileSync(ASSETS.slice(0, ASSETS.lastIndexOf("/")) + "/dev-local.json", JSON.stringify({ snowtale: "/dev/repo" }));
+  };
+  const get = () => s.h.request(s.wc, { action: "theme-get", protocol: 1 });
+  const load = () => s.h.request(s.wc, { action: "theme-load", protocol: 1, themeId: "snowtale", lang: "zh", tokens: TOKENS });
+  const bootSchema = (boot) => { const i = boot.indexOf('__raxRegister("snowtale.schema@1.0.0",'); return boot.slice(i, boot.indexOf("__raxRegister(", i + 10)); };
+  return Object.assign(s, { scripts, warm, map, configOf, get, load, bootSchema, CFG, mstore: store, release: () => pending.splice(0).forEach((fn) => fn()) });
+}
+const withFields = (extra, defaults) => Object.assign(clone(SCHEMA_OBJ), { fields: Object.assign({}, SCHEMA_OBJ.fields, extra), defaults: Object.assign({}, SCHEMA_OBJ.defaults, defaults) });
+const KEYS_21 = ["accumulation", "buddyAutonomy", "buddyPuppy", "density", "flakeSize", "scope", "snowDetail", "weatherScene"];
+
+test("dev-local 连 schema 取源：工作树 schema 比锁新 → 快照设置迁到源码键集（缺键取迁移表哨兵）、引导脚本登记源码 schema、新键可写", async () => {
+  const s = devLocalSetup(withFields(SPEC_21, DEF_21));
+  await s.install();
+  assert.equal(Object.keys((await s.get()).snapshot.settings.snowtale).length, 5, "基线：锁里的 schema 5 键");
+  s.map(s.configOf(withFields(SPEC_21, DEF_21)));
+  const got = await s.get();
+  assert.equal(got.ok, true, JSON.stringify(got));
+  const st = got.snapshot.settings.snowtale;
+  assert.deepEqual(Object.keys(st).sort(), KEYS_21, "设置迁到源码 schema 的键集");
+  assert.equal(st.weatherScene, "legacy", "缺键取迁移表哨兵（旧用户旧行为），不是源码 defaults");
+  await s.h.flush(8);
+  assert.equal(Object.keys(s.mstore.doc.settings.snowtale).length, 8, "迁移结果经 migrate 落盘");
+  const load = await s.load();
+  assert.equal(load.ok, true, JSON.stringify(load));
+  const boot = s.scripts.at(-1);
+  assert.ok(boot.includes("/* ext */"), "入口包换成工作树源");
+  assert.ok(boot.includes('var PKG_VERSION = "' + s.mstore.doc.locks.snowtale.version + '";'), "入口版本仍改写为锁版本");
+  assert.ok(s.bootSchema(boot).includes('"weatherScene"'), "schema 包登记的是源码 schema");
+  const apply = async (patch) => { const cur = (await s.get()).snapshot;   // 每次按最新 revision 发 CAS
+    return s.h.request(s.wc, { action: "theme-apply", protocol: 1, expectedRevision: cur.revision,
+      candidate: { activeThemeIds: cur.activeThemeIds, runtime: cur.runtime, settings: Object.assign({}, cur.settings, { snowtale: Object.assign({}, cur.settings.snowtale, patch) }) } }); };
+  const good = await apply({ weatherScene: "storm", snowDetail: "rich" });
+  assert.equal(good.ok, true, JSON.stringify(good));
+  assert.equal((await s.get()).snapshot.settings.snowtale.weatherScene, "storm", "新键的值经源码 schema 校验后落盘");
+  const bad = await apply({ weatherScene: "nope" });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error, "invalid_config", "写侧按源码 schema 校验：新键的非法值拒绝");
+});
+
+test("dev-local 源码改了下一拍重新取：01-config.js 签名变化后键集随之变化", async () => {
+  const s = devLocalSetup();
+  await s.install();
+  s.map(s.configOf(withFields({ weatherScene: SPEC_21.weatherScene }, { weatherScene: "natural" })));
+  assert.deepEqual(Object.keys((await s.get()).snapshot.settings.snowtale).sort(), ["accumulation", "buddyPuppy", "density", "flakeSize", "scope", "weatherScene"]);
+  s.memfs.writeFileSync(s.CFG, s.configOf(withFields(SPEC_21, DEF_21)));
+  s.memfs.setMtime(s.CFG, s.timers.now + 2000);
+  assert.deepEqual(Object.keys((await s.get()).snapshot.settings.snowtale).sort(), KEYS_21, "源码签名变化 → 重新求值并迁移");
+  assert.equal(s.warm.length, 2);
+});
+
+test("dev-local 源码 schema 的缺键不在迁移表 → 不采用（留锁里的 schema）：文档照读、键集不变、引导脚本用已装 schema 对象", async () => {
+  const s = devLocalSetup();
+  await s.install();
+  s.map(s.configOf(withFields({ brandNew: { type: "boolean" } }, { brandNew: false })));
+  const got = await s.get();
+  assert.equal(got.ok, true, "不因采用失败的 schema 把存量设置判 corrupt_config");
+  assert.equal(Object.keys(got.snapshot.settings.snowtale).length, 5);
+  assert.equal((await s.load()).ok, true);
+  const reg = s.bootSchema(s.scripts.at(-1));
+  assert.ok(!reg.includes("brandNew") && reg.includes('"buddyPuppy"'), "schema 包仍取锁里的已装对象");
+});
+
+test("dev-local 源码有错／运行中的 store 没有迁移能力：不采用，文档照读，取不到的签名不随每次请求重试", async () => {
+  const broken = devLocalSetup();
+  await broken.install();
+  broken.map("function zuSnowSettingsSpec() { return {;");
+  for (let i = 0; i < 5; i++) assert.equal((await broken.get()).ok, true);
+  assert.equal(Object.keys(broken.mstore.doc.settings.snowtale).length, 5);
+  assert.equal(broken.warm.length, 1, "取不到的签名 2 s 内不重试");
+  const cold = devLocalSetup(null, { migrate: false });
+  await cold.install();
+  cold.map(cold.configOf(withFields(SPEC_21, DEF_21)));
+  const got = await cold.get();
+  assert.equal(got.ok, true);
+  assert.equal(Object.keys(got.snapshot.settings.snowtale).length, 5, "热换窗口（旧 store 没有 migrate）：设置本来就过不了源码 schema → 留锁里的");
+  assert.equal((await cold.load()).ok, true);
+  assert.ok(!cold.bootSchema(cold.scripts.at(-1)).includes('"weatherScene"'));
+});
+
+test("dev-local 取源往返超时：这次请求照常应答（用锁里的 schema），迟到的成功结果进缓存、下一拍采用", async () => {
+  const s = devLocalSetup(withFields(SPEC_21, DEF_21), { hang: true });
+  await s.install();
+  s.map(s.configOf(withFields(SPEC_21, DEF_21)));
+  let settled = false;
+  const p = s.get().then((r) => { settled = true; return r; });
+  await s.h.flush(8);
+  assert.equal(settled, false, "取源没回来之前这次请求等着");
+  await s.timers.advance(260);
+  const got = await p;
+  assert.equal(got.ok, true, JSON.stringify(got));
+  assert.equal(Object.keys(got.snapshot.settings.snowtale).length, 5, "250 ms 上限到：这一拍用锁里的 schema 照常应答");
+  assert.equal(s.timers.pending("op").length, 0, "上限定时器已撤，不留操作定时器");
+  s.release();
+  await s.h.flush(8);
+  assert.deepEqual(Object.keys((await s.get()).snapshot.settings.snowtale).sort(), KEYS_21, "迟到的成功结果进缓存：下一拍采用");
+  assert.equal(s.warm.length, 1);
+});
+
+test("dev-local 连 schema 取源：重新应用（试用挂载）的设置也按源码 schema——trial 事件键集＝源码键集", async () => {
+  const s = devLocalSetup(withFields(SPEC_21, DEF_21));
+  await s.install();
+  s.map(s.configOf(withFields(SPEC_21, DEF_21)));
+  assert.deepEqual(Object.keys((await s.get()).snapshot.settings.snowtale).sort(), KEYS_21, "先采用并迁移");
+  const prep = await s.h.request(s.wc, { action: "theme-prepare", protocol: 1, themeId: "snowtale", intent: "apply", expectedRevision: s.mstore.doc.revision, lang: "zh", tokens: TOKENS });
+  assert.equal(prep.ok, true, JSON.stringify(prep));
+  let trial = null;
+  for (let i = 0; i < 600 && !trial; i++) { await s.h.flush(4); trial = s.wc.themeEvents.filter((e) => e.type === "trial" && e.operationId === prep.operationId).pop() || null; }
+  assert.ok(trial, "试用事件到达");
+  assert.deepEqual(Object.keys(trial.settings).sort(), KEYS_21, "试用挂载的设置键集＝源码 schema（入口包是源码构建，包内按 exact 键集校验）");
+  const ready = await s.h.request(s.wc, { action: "theme-ready", protocol: 1, operationId: prep.operationId, token: trial.token });
+  for (let i = 0; i < 200; i++) { await s.h.flush(4); if (s.h.inst.api.debugOps().get(prep.operationId).finished) break; }
+  assert.equal(ready.ok, true, JSON.stringify(ready));
+  assert.equal(s.h.inst.api.debugOps().get(prep.operationId).error, null, "试用不被设置键集打断");
+});
+
+test("dev-local 取源脚本对三包真实 01-config.js 都取得合法结构描述（与构建器同口径：只执行 01-config.js、空全局）", () => {
+  const root = path.join(__dirname, "..");
+  const contract = require("../theme-contract.cjs").zuThemeContract(), parse = require("../theme-json.cjs").parseThemeJson;
+  for (const id of ["snowtale", "frostrink", "obsidian"]) {
+    const src = fs.readFileSync(path.join(root, "src", "theme-pack", id, "01-config.js"), "utf8");
+    const fns = new Set(); let m;
+    const re = /function (zu[A-Za-z0-9]*SettingsSpec)\s*\(/g;
+    while ((m = re.exec(src))) fns.add(m[1]);
+    assert.equal(fns.size, 1, id + "：恰一处 zu*SettingsSpec 声明");
+    const code = "(function(){" + src + "\n;return JSON.stringify(" + Array.from(fns)[0] + "());})()";
+    assert.ok(contract.validateSchemaAsset(parse(vm.runInNewContext(code, {}), 65536)), id + "：隔离世界求值结果过 validateSchemaAsset");
+  }
 });
 
 test("theme-list 形状：builtin 在首、状态机字段齐全、diagnostics 计数在场", async () => {
