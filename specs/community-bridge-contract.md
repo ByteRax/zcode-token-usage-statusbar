@@ -194,13 +194,21 @@ Overlay 对 `unsupported` 与旧主进程 `unknown action:…`（inj:4431-4434 �
 { "ok": true, "revision": 1, "sidebarVisible": true, "leftCollapsed": false }
 ```
 
+字段级 patch 形态（FIX-003）：请求恰含三键 `expectedRevision`／`confirmed`／`patch`：
+
+```json
+{ "expectedRevision": 0, "confirmed": true, "patch": { "leftCollapsed": true } }
+```
+
+`patch` 为非空普通对象，键仅 `sidebarVisible`／`leftCollapsed`（值均 boolean）；顶层 `sidebarVisible`／`leftCollapsed` 与 `patch` 互斥（同时出现即 `invalid_input`），空补丁、未知键、危险键、非布尔一律 `invalid_input` 零写；`confirmed` 仍须为 `true`。成功／冲突回包与整对象形态同形；服务端只合并传入字段，未传入字段与未知字段原样保留（防覆盖另一写者已成功的字段）。页面侧两个写者（导航开关、列表折叠）自 FIX-004 起只发各自的字段。「读→合并→改名」临界区由同目录 `.preferences.lock` 跨进程互斥（FIX-014：wx 独占创建＋pid/ts、有界等待、死 pid／超龄接管）。
+
 冲突（当前 revision 大于 expected）：
 
 ```json
 { "ok": false, "error": "conflict", "current": { "sidebarVisible": true, "revision": 3, "leftCollapsed": false } }
 ```
 
-- 冲突后重读，以 `current` 为准回同步 UI（单次 reconcile，不做自动重写循环）。
+- 冲突后重读，以 `current` 为准回同步 UI（单次 reconcile，不做自动重写循环）；页面侧自 FIX-004 起在校准后对仍有效的意图至多重放一次（同字段新意图优先），仍冲突则停。
 - 「恢复默认」动作＝写 `{sidebarVisible:false}` 且同样递增 revision（跨窗口保证旧帧被更高 revision 淘汰）。
 - 写失败保留旧值；不记录任何账号凭证（community.md §6）。
 

@@ -145,6 +145,37 @@ test("FIX-015 ② 退出（disconnect）后 A 的 gh auth token 迟到回包：�
   assert.equal(await readAgain, TOKEN_B);
 });
 
+/* ---------- ②-bis 回调对账通过后、await 续体前发生退出：续体不得再写缓存 ---------- */
+
+test("FIX-015 ②-bis 令牌回包已过回调对账、await 续体前同轮退出：续体不写缓存、不返回，重连后重新拉取", async () => {
+  const fake = makeDeferredGh();
+  const auth = makeAuth(fake);
+
+  const connectA = auth.connect({ confirmed: true });
+  fake.calls[0].settle({ stdout: ALICE_BODY });
+  await connectA;
+
+  const tokenPromise = auth.readToken();   // call #2 挂起
+  assert.equal(fake.calls.length, 2);
+
+  // 同一同步轮：先结算回包（回调内纪元对账此时仍通过），紧接着退出（纪元递增）——await 续体在这之后才跑
+  fake.calls[1].settle({ stdout: TOKEN_A + "\n" });
+  auth.disconnect();
+  const late = await tokenPromise;
+  assert.equal(late, null, "续体运行前会话已终结：令牌不得返回");
+  assert.equal(fake.calls.length, 2, "退出不发起 gh 调用");
+
+  // 重连：读令牌必须重新拉 gh（续体未把 A 的令牌写进缓存）
+  const reconnect = auth.connect({ confirmed: true });
+  fake.calls[2].settle({ stdout: ALICE_BODY });
+  await reconnect;
+  const readAgain = auth.readToken();
+  assert.equal(fake.calls.length, 4, "重连后读令牌重新拉 gh（await 续体未污染缓存）");
+  fake.calls[3].settle({ stdout: TOKEN_B + "\n" });
+  assert.equal(await readAgain, TOKEN_B);
+  assert.equal(await auth.readToken(), TOKEN_B, "缓存里只有重连后拉到的令牌");
+});
+
 /* ---------- ③ A 的 autoConnect 迟到探测不覆盖显式连接 ---------- */
 
 test("FIX-015 ③ A 的 autoConnect 迟到探测：显式连接 B 后结算不得把会话翻回 A", async () => {

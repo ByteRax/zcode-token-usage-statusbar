@@ -386,6 +386,7 @@ function createCommunityAuth(options) {
       }
     });
     if (token === null) return null;
+    if (myEpoch !== sessionEpoch) return null;   // await 续体前纪元已变（同一轮内换号／退出）：回调内的对账不够，这里再对一次——同样不缓存不透出
     ghToken = token;
     logLine("token_ok");
     return ghToken;

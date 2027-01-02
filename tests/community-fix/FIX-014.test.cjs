@@ -51,7 +51,13 @@ async function until(expect, budgetMs) {
   }
 }
 function ended(child) {
-  return new Promise((resolve) => child.on("close", (code) => resolve(code)));
+  /* close 监听须在 spawn 后同步挂上（子进程先退出再挂会漏事件、永久等待）；有界：30 秒未结束即强杀，
+   * 随后 close 以非零码结算，用例按失败收口而不是拖死门禁。 */
+  return new Promise((resolve) => {
+    const guard = setTimeout(() => { child.kill("SIGKILL"); }, 30 * 1000);
+    if (typeof guard.unref === "function") guard.unref();
+    child.on("close", (code) => { clearTimeout(guard); resolve(code); });
+  });
 }
 
 /* ==================== 一、竞争序列（注入 fs 确定性交错，先红后绿的修复主体） ==================== */
@@ -146,6 +152,7 @@ test("双进程不同字段并发：双方成功笔数之和＝终盘 revision�
   child.stdout.on("data", (chunk) => { childOut += chunk; });
   let childErr = "";
   child.stderr.on("data", (chunk) => { childErr += chunk; });
+  const childDone = ended(child);   /* 先挂监听，再跑父进程循环 */
 
   const parent = createPreferences({ dataPath });
   let parentOk = 0;
@@ -160,7 +167,7 @@ test("双进程不同字段并发：双方成功笔数之和＝终盘 revision�
     }
     if (i % 4 === 0) await new Promise((r) => setImmediate(r));
   }
-  assert.equal(await ended(child), 0, "子进程正常退出（stderr：" + childErr.slice(0, 200) + "）");
+  assert.equal(await childDone, 0, "子进程正常退出（stderr：" + childErr.slice(0, 200) + "）");
   const summary = JSON.parse(childOut);
   assert.ok(summary.okCount >= 1 && parentOk >= 1, "双方都至少成功一笔");
   const final = JSON.parse(bytesOf(dataPath).toString("utf8"));
@@ -179,6 +186,7 @@ test("双进程相同字段并发：revision 恰等于成功笔数，终值等�
   child.stdout.on("data", (chunk) => { childOut += chunk; });
   let childErr = "";
   child.stderr.on("data", (chunk) => { childErr += chunk; });
+  const childDone = ended(child);   /* 先挂监听，再跑父进程循环 */
 
   const parent = createPreferences({ dataPath });
   let parentOk = 0;
@@ -193,7 +201,7 @@ test("双进程相同字段并发：revision 恰等于成功笔数，终值等�
     }
     if (i % 4 === 0) await new Promise((r) => setImmediate(r));
   }
-  assert.equal(await ended(child), 0, "子进程正常退出（stderr：" + childErr.slice(0, 200) + "）");
+  assert.equal(await childDone, 0, "子进程正常退出（stderr：" + childErr.slice(0, 200) + "）");
   const summary = JSON.parse(childOut);
   const final = JSON.parse(bytesOf(dataPath).toString("utf8"));
   assert.equal(final.revision, parentOk + summary.okCount, "同字段竞争也必须笔笔有账：revision＝成功笔数");

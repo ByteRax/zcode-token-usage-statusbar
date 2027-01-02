@@ -271,6 +271,13 @@ test("真实双进程同路径并发：文件始终可解析、字段与 revisio
   child.stdout.on("data", (chunk) => { childOut += chunk; });
   let childErr = "";
   child.stderr.on("data", (chunk) => { childErr += chunk; });
+  /* close 监听必须在 spawn 后同步挂上（子进程可能在父进程写循环期间就退出，晚挂会漏事件永久挂起）；
+   * 等待有界：30 秒未结束即强杀，随后 close 以非零码结算，用例按失败收口而不是拖死门禁。 */
+  const childClosed = new Promise((resolve) => {
+    const guard = setTimeout(() => { child.kill("SIGKILL"); }, 30 * 1000);
+    if (typeof guard.unref === "function") guard.unref();
+    child.on("close", (code) => { clearTimeout(guard); resolve(code); });
+  });
   /* 父进程同时用旧整对象写循环写 sidebarVisible（CAS＋冲突重试），期间让出事件循环给子进程。 */
   const parent = createPreferences({ dataPath });
   let parentOk = 0;
@@ -284,7 +291,7 @@ test("真实双进程同路径并发：文件始终可解析、字段与 revisio
     }
     if (i % 4 === 0) await new Promise((r) => setImmediate(r));
   }
-  const exitCode = await new Promise((resolve) => child.on("close", (code) => resolve(code)));
+  const exitCode = await childClosed;
   assert.equal(exitCode, 0, "子进程正常退出（stderr：" + childErr.slice(0, 200) + "）");
   const summary = JSON.parse(childOut);
   const raw = bytesOf(dataPath).toString("utf8");
